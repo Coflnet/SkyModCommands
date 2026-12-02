@@ -237,7 +237,6 @@ namespace Coflnet.Sky.Commands.MC
             Commands.Add<BzOrderCommand>();
             Commands.Add<SwitchRegionCommand>();
             Commands.Add<CopySettingsCommand>();
-            Commands.Add<ForgetUserCommand>();
             Commands.Add<CraftBreakDownCommand>();
             Commands.Add<CookieCommand>();
             Commands.Add<GoalCommand>();
