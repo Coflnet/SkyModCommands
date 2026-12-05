@@ -37,7 +37,9 @@ public class ModBackgroundService : BackgroundService
     HypixelItemService hypixelItemService;
     DateTime lastFastest = DateTime.UtcNow;
     ItemDetails itemDetails;
-    private RedisFlipMatchTracker? matchTracker;
+    private readonly RedisFlipMatchTracker? matchTracker;
+    /// <summary>Keeps the multiplexers referenced for as long as the service lives</summary>
+    private RedisBrokerConnector? redisConnector;
     object compareLock = new object();
     private readonly RecentFlipFilter alreadyProcessed = new(TimeSpan.FromMinutes(1));
 
@@ -131,72 +133,50 @@ public class ModBackgroundService : BackgroundService
         return keys.Select(k => (k.ItemTag, k.Key)).ToHashSet();
     }
 
-    public async Task SubscribeToRedisSnipes(CancellationToken stoppingToken)
+    public Task SubscribeToRedisSnipes(CancellationToken stoppingToken)
     {
-        var instances = await GetConnections();
-        foreach (var multiplexer in instances)
-        {
-            try
-            {
-                SubscribeConnection(multiplexer, stoppingToken);
-            }
-            catch (Exception e)
-            {
-                logger.LogError(e, "redis error");
-            }
-        }
+        var entries = config.GetSection("REDIS_FLIP_INSTANCES").Get<string[]>();
+        var connector = new RedisBrokerConnector(
+            async options => await ConnectionMultiplexer.ConnectAsync(options).ConfigureAwait(false),
+            SubscribeConnection,
+            logger);
+        redisConnector = connector;
+        return connector.StartAsync(entries, stoppingToken);
     }
 
-    private async Task<List<ConnectionMultiplexer>> GetConnections()
+    internal void SubscribeConnection(IConnectionMultiplexer multiplexer, CancellationToken stoppingToken)
     {
-        List<ConnectionMultiplexer> instances = new();
-        var i = 2;
-        while (instances.Count == 0)
+        ISubscriber? subscriber = null;
+        TryStep("get subscriber", () => subscriber = multiplexer.GetSubscriber(), stoppingToken);
+        if (subscriber != null)
         {
-            try
-            {
-                var instanceStrings = config.GetSection("REDIS_FLIP_INSTANCES").Get<string[]>();
-                if (instanceStrings == null)
-                {
-                    logger.LogError("No REDIS_FLIP_INSTANCES found in config, not connecting to any bfcs instances");
-                    return instances;
-                }
-                foreach (var item in instanceStrings)
-                {
-                    AddOption(instances, item);
-                }
-                logger.LogInformation($"connected to {instances.Count} flip redis instances from {instanceStrings.Length} configured");
-                break;
-            }
-            catch (Exception e)
-            {
-                logger.LogError(e, "connecting to flip redis");
-                await Task.Delay(i++ * 10000);
-            }
+            TryStep("subscribe flip match tracker", () => matchTracker?.SubscribeRemote(subscriber), stoppingToken);
+            TryStep("subscribe snipes", () => SubscribeSnipes(subscriber), stoppingToken);
         }
-
-        return instances;
+        TryStep("log subscribed endpoint", () => LogSubscribedEndpoint(multiplexer), stoppingToken);
+        if (subscriber != null)
+            TryStep("subscribe heart beat", () => SubscribeBeat(subscriber), stoppingToken);
+        TryStep("start background loops", () => StartBackgroundLoops(multiplexer, subscriber, stoppingToken), stoppingToken);
     }
 
-    private void AddOption(List<ConnectionMultiplexer> instances, string item)
+    private void TryStep(string step, Action action, CancellationToken stoppingToken)
     {
-        var option = ConfigurationOptions.Parse(item);
+        stoppingToken.ThrowIfCancellationRequested();
         try
         {
-            instances.Add(ConnectionMultiplexer.Connect(option));
+            action();
         }
-        catch (System.Exception e)
+        catch (Exception e)
         {
-            var replacedPassword = item.Replace(option.Password, "********");
-            logger.LogError(e, "Could not connect to redis: " + replacedPassword);
+            stoppingToken.ThrowIfCancellationRequested();
+            logger.LogError("redis step '{step}' failed, keeping the connection: {error}", step, RedisErrorText.Describe(e));
         }
     }
 
-    private void SubscribeConnection(ConnectionMultiplexer multiplexer, CancellationToken stoppingToken)
+    private void SubscribeSnipes(ISubscriber subscriber)
     {
         var hostName = System.Net.Dns.GetHostName();
-        matchTracker?.SubscribeRemote(multiplexer.GetSubscriber());
-        multiplexer.GetSubscriber().Subscribe(RedisChannel.Literal("snipes"), (chan, val) =>
+        subscriber.Subscribe(RedisChannel.Literal("snipes"), (chan, val) =>
         {
             _ = RunRedisFlipTask(async () =>
             {
@@ -248,34 +228,51 @@ public class ModBackgroundService : BackgroundService
                 }
             });
         });
+    }
+
+    private void LogSubscribedEndpoint(IConnectionMultiplexer multiplexer)
+    {
         logger.LogInformation("Subscribed to " + multiplexer.IsConnected + multiplexer.GetEndPoints().Select(e =>
         {
             var server = multiplexer.GetServer(e);
             return $" {server.EndPoint.AddressFamily}-" + e.ToString();
         }).First());
-        multiplexer.GetSubscriber().Subscribe(RedisChannel.Literal("beat"), (chan, val) =>
+    }
+
+    private void SubscribeBeat(ISubscriber subscriber)
+    {
+        subscriber.Subscribe(RedisChannel.Literal("beat"), (chan, val) =>
         {
             if (val == System.Net.Dns.GetHostName())
                 logger.LogInformation("redis heart beat " + val);
         });
-        Task.Run(async () =>
-        {
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                await Task.Delay(TimeSpan.FromMinutes(2), stoppingToken);
-                HeartbeatTick(alreadyProcessed, () => multiplexer.GetSubscriber().Publish(RedisChannel.Literal("beat"), System.Net.Dns.GetHostName()), DateTime.UtcNow, logger);
-            }
-            logger.LogWarning($"redis heart beat stopped; Cancellation Requested: {stoppingToken.IsCancellationRequested}");
-        });
+    }
 
-        Task.Run(async () =>
+    internal virtual void StartBackgroundLoops(IConnectionMultiplexer multiplexer, ISubscriber? subscriber, CancellationToken stoppingToken)
+    {
+        _ = RunUntilStopped(TimeSpan.FromMinutes(2), () =>
+            HeartbeatTick(alreadyProcessed, () => subscriber?.Publish(RedisChannel.Literal("beat"), System.Net.Dns.GetHostName()),
+                DateTime.UtcNow, logger), stoppingToken);
+        _ = RunUntilStopped(TimeSpan.FromSeconds(150), () =>
+            logger.LogInformation($"Status of Redis multiplexer: {multiplexer.IsConnected}"), stoppingToken);
+    }
+
+    private async Task RunUntilStopped(TimeSpan interval, Action tick, CancellationToken stoppingToken)
+    {
+        try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                await Task.Delay(TimeSpan.FromSeconds(150), stoppingToken);
-                logger.LogInformation($"Status of Redis multiplexer: {multiplexer.IsConnected}");
+                await Task.Delay(interval, stoppingToken).ConfigureAwait(false);
+                stoppingToken.ThrowIfCancellationRequested();
+                tick();
             }
-        });
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            logger.LogError("redis background loop failed: {error}", RedisErrorText.Describe(e));
+        }
     }
 
     /// <summary>
