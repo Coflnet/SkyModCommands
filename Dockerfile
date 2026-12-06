@@ -5,7 +5,7 @@ RUN git clone --depth=1 https://github.com/Ekwav/websocket-sharp \
     && git init dev && git -C dev remote add origin https://github.com/Coflnet/HypixelSkyblock.git && git -C dev fetch --depth=1 origin 2f1cc70446ad525ed13f6f6259a2528c60b8f36d && git -C dev checkout --detach FETCH_HEAD \
     && git clone --depth=1 https://github.com/Coflnet/SkyFilter.git \
     && git clone --depth=1 https://github.com/Coflnet/SkyBackendForFrontend.git
-ARG SHARED_GOALS_REVISION=c9295a8ddfc5cc053a1e4c9299bca96824e162da
+ARG SHARED_GOALS_REVISION=d415ea8aeb4e41c49b8bc2a9660d7991ca4e5fcf
 RUN git -C /build/SkyBackendForFrontend fetch --depth=1 origin "$SHARED_GOALS_REVISION" \
     && git -C /build/SkyBackendForFrontend checkout --detach FETCH_HEAD
 WORKDIR /build/sky

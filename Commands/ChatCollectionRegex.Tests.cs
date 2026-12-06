@@ -19,6 +19,12 @@ namespace Coflnet.Sky.Commands.MC
         }
 
         [Test]
+        public void MatchesAuctionGoneError()
+        {
+            Assert.That(regex.IsMatch("There was an error with the auction house! (AUCTION_EXPIRED_OR_NOT_FOUND)"));
+        }
+
+        [Test]
         public void MatchesAuctionCreation()
         {
             Assert.That(regex.IsMatch("BIN Auction started for ◆ Hot Rune I!"));

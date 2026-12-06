@@ -32,6 +32,7 @@ namespace Coflnet.Sky.Commands.MC
             var playerId = socket.SessionInfo?.McName;
             if (playerId == "Ekwav" || MinecraftSocket.IsDevMode)
                 Console.WriteLine("produced chat batch " + string.Join(',', batch));
+            WatchAuctionErrors(socket, batch);
             var receivedAt = DateTime.UtcNow;
             _ = BazaarInstantBuy.Forward(socket, batch, receivedAt);
             try
@@ -61,6 +62,19 @@ namespace Coflnet.Sky.Commands.MC
                 {
                     Console.WriteLine("chat line failed " + e);
                 }
+            }
+        }
+
+        /// <summary>A failing watch must not drop the rest of the batch.</summary>
+        private static void WatchAuctionErrors(MinecraftSocket socket, List<string> batch)
+        {
+            try
+            {
+                socket.SessionInfo.AuctionWatch?.OnChat(socket, batch);
+            }
+            catch (Exception e)
+            {
+                dev.Logger.Instance.Error(e, "auction watch on chat batch");
             }
         }
 

@@ -54,6 +54,12 @@ namespace Coflnet.Sky.Commands.MC
         /// <summary>Advisor display state of this session, created on first use</summary>
         [JsonIgnore]
         public GuideSession? Guide;
+        /// <summary>The auction last opened for this session (advisor buy flow or flip click), null until one was</summary>
+        [JsonIgnore]
+        public AuctionOpenWatch? AuctionWatch;
+        /// <summary>The watch of this session, created race free on first use</summary>
+        public AuctionOpenWatch GetAuctionWatch()
+            => System.Threading.LazyInitializer.EnsureInitialized(ref AuctionWatch, () => new AuctionOpenWatch())!;
         /// <summary>
         /// Wherever the user wants to receive flips or not 
         /// </summary>

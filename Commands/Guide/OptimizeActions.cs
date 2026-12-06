@@ -15,6 +15,7 @@ namespace Coflnet.Sky.Commands.MC;
 /// <summary>The subcommands of <c>/cofl op</c>. Every change refreshes the HUD display right away.</summary>
 public class OptimizeActions
 {
+    public const int MaxCandidates = 5;
     private const string GoalCommandPrefix = "/cofl goal ";
     private readonly IMinecraftSocket socket;
     private readonly RecommendationService service;
@@ -33,6 +34,11 @@ public class OptimizeActions
     /// <summary>Everything except <c>off</c> opts the user in to the advisor display first.</summary>
     public async Task Run(OptimizeArguments args)
     {
+        if (args.Verb == "buy")
+        {
+            await BuyPet(args);
+            return;
+        }
         if (IsOptOut(args.Verb))
         {
             await OptOut();
@@ -260,6 +266,63 @@ public class OptimizeActions
         }
         guide.Slot.ExpectGoal(returnWhenDone: true);
         socket.ExecuteCommand(command);
+    }
+
+    /// <summary>
+    /// <c>buy &lt;ITEM_TAG&gt; &lt;RARITY&gt;</c>: opens the cheapest active BIN auction, the next ones are tried
+    /// by <see cref="AuctionOpenWatch"/> when it turns out to be gone.
+    /// </summary>
+    private async Task BuyPet(OptimizeArguments args)
+    {
+        if (IsNext(args))
+        {
+            await BuyNext();
+            return;
+        }
+        if (!TryParseBuy(args, out var tag, out var tier))
+        {
+            await Say("§cUse /cofl op buy <ITEM_TAG> <RARITY>, for example PET_BEE COMMON");
+            return;
+        }
+        var watch = socket.SessionInfo.GetAuctionWatch();
+        var found = await FindCandidates(tag, tier, watch.GoneUuids());
+        if (found == null)
+            await Say("§cCouldn't look up auctions right now, try again in a moment");
+        else if (found.Count == 0)
+            await Say($"§7No active auction found for §f{tag} {tier.ToString().ToUpperInvariant()}§7, try again in a moment");
+        else
+            watch.StartBuy(socket, found, $"/cofl op buy {tag} {tier.ToString().ToUpperInvariant()}");
+    }
+
+    private static bool IsNext(OptimizeArguments args)
+        => args.Kind.Equals("next", StringComparison.OrdinalIgnoreCase) && args.ItemId.Length == 0;
+
+    private async Task BuyNext()
+    {
+        var watch = socket.SessionInfo.AuctionWatch;
+        if (watch == null || !watch.Next(socket))
+            await Say("§7There is no other auction to open, run /cofl op buy again");
+    }
+
+    private static bool TryParseBuy(OptimizeArguments args, out string tag, out Tier tier)
+    {
+        tag = args.Kind.ToUpperInvariant();
+        tier = default;
+        var validTag = tag.Length > 0 && tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+        return validTag && Enum.TryParse(args.ItemId, true, out tier) && Enum.IsDefined(tier);
+    }
+
+    private async Task<List<AuctionCandidate>> FindCandidates(string tag, Tier tier, IReadOnlyCollection<string> gone)
+    {
+        try
+        {
+            return await socket.GetService<IPetAuctionSource>().Cheapest(tag, tier, socket.SessionInfo.McUuid, MaxCandidates, gone);
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "could not look up auctions for {tag} {tier}", tag, tier);
+            return null;
+        }
     }
 
     private async Task OptIn()

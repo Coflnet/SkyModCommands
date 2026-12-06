@@ -7,6 +7,7 @@ namespace Coflnet.Sky.Commands.MC;
     "/cofl op - the whole plan: checklist, active task, investments, scans and hidden entries, also turns the HUD display on (off with /cofl op off)",
     "/cofl op focus <kind> <id> - do this first, unpin to go back",
     "/cofl op skip|snooze|more <kind> <id> [duration] - hide something for a while or open more choices",
+    "/cofl op buy <ITEM_TAG> <RARITY> - open the cheapest auction of that item, the next cheapest when it is gone",
     "/cofl op disable|enable <kind> - never suggest a kind / suggest it again",
     "/cofl op settings|on|off|goals|advisor - hidden entries and the HUD display")]
 public class OptimizeCommand : McCommand

@@ -843,6 +843,8 @@ namespace Coflnet.Sky.Commands.MC
                 var flip = LastSent.Where(f => f.Auction.Uuid == auctionUuid).FirstOrDefault();
                 if (flip != null && flip.Auction.Context != null && !flip.AdditionalProps.ContainsKey("clickT"))
                     flip.AdditionalProps["clickT"] = (DateTime.UtcNow - flip.Auction.FindTime).ToString();
+                if (flip != null)
+                    SessionInfo.GetAuctionWatch().Opened(flip.Auction.AuctioneerId);
                 await GetService<FlipTrackingService>().ClickFlip(auctionUuid, SessionInfo.McUuid);
 
             }, "click callback", 1);

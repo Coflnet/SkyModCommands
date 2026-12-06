@@ -42,7 +42,13 @@ public class OptimizeCommandTests
         }
         public int DialogCount { get { lock (Dialogs) return Dialogs.Count; } }
         public string DialogText(int index) { lock (Dialogs) return string.Concat(Dialogs[index].Select(p => p.text)); }
-        public override void ExecuteCommand(string command) => Executed.Add(command);
+        public bool ThrowOnExecute;
+        public override void ExecuteCommand(string command)
+        {
+            if (ThrowOnExecute)
+                throw new InvalidOperationException("socket closed");
+            Executed.Add(command);
+        }
         public override void Send(Response response) { }
         public void SetupVersion(string version)
             => typeof(MinecraftSocket).GetProperty(nameof(Version))!.GetSetMethod(true)!.Invoke(this, new object[] { version });
@@ -664,5 +670,370 @@ public class OptimizeCommandTests
         await socket.SessionInfo.Guide!.Refresher.Idle;
 
         api.VerifyNoOtherCalls();
+    }
+
+    private const string GoneLine = "There was an error with the auction house! (AUCTION_EXPIRED_OR_NOT_FOUND)";
+    private Mock<IPetAuctionSource> auctions = null!;
+    private Mock<ISellerHints> hints = null!;
+
+    private static List<AuctionCandidate> Candidates(int count)
+        => Enumerable.Range(1, count).Select(i => new AuctionCandidate($"uuid{i}", $"seller{i}", i * 1000)).ToList();
+
+    /// <summary>Realistic delay of hypixel's reply: 500 ms chat batching plus round trips.</summary>
+    private static readonly TimeSpan Reply = TimeSpan.FromMilliseconds(800);
+    private DateTime now = new(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+
+    private void SetupBuy(int candidates = 3)
+    {
+        auctions = new Mock<IPetAuctionSource>();
+        auctions.Setup(a => a.Cheapest("PET_BEE", Tier.COMMON, It.IsAny<string>(), 5, It.IsAny<IReadOnlyCollection<string>>())).ReturnsAsync(Candidates(candidates));
+        socket.SessionInfo.AuctionWatch = new AuctionOpenWatch(() => now);
+        hints = new Mock<ISellerHints>();
+        socket.AddService(auctions.Object);
+        socket.AddService(hints.Object);
+    }
+
+    private Task Chat(params string[] lines)
+        => new ChatBatchCommand().Execute(socket, Newtonsoft.Json.JsonConvert.SerializeObject(lines));
+
+    [Test]
+    public async Task Buy_OpensTheCheapestAuctionWithViewauction()
+    {
+        SetupBuy();
+
+        await Run("buy PET_BEE COMMON");
+
+        socket.Executed.Should().Equal("/viewauction uuid1");
+        auctions.Verify(a => a.Cheapest("PET_BEE", Tier.COMMON, It.IsAny<string>(), OptimizeActions.MaxCandidates, It.IsAny<IReadOnlyCollection<string>>()), Times.Once);
+        choiceStore.Saves.Should().Be(0, "buying from the display does not change the opt in");
+    }
+
+    [Test]
+    public async Task Buy_AuctionGone_OpensTheNextCandidateAndHintsSkyProxy()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+
+        now += Reply;
+
+        await Chat("There was an error with the auction house!");
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid2");
+        hints.Verify(h => h.Hint("seller1"), Times.Once);
+        socket.AllText.Should().Contain("That auction is gone, opening the next cheapest");
+    }
+
+    [Test]
+    public async Task Buy_ErrorLineAmongOtherLinesWithColorCode_Counts()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+
+        now += Reply;
+
+        await Chat("Something else", "§c" + GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid2");
+    }
+
+    [Test]
+    public async Task Buy_AllCandidatesGone_SaysSoAndSuggestsRunningItAgain()
+    {
+        SetupBuy(2);
+        await Run("buy PET_BEE COMMON");
+
+        now += Reply;
+        await Chat(GoneLine);
+        now += Reply;
+        await Chat(GoneLine);
+        now += Reply;
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid2");
+        socket.AllText.Should().Contain("All 2 cheapest auctions are gone").And.Contain("/cofl op buy PET_BEE COMMON");
+        hints.Verify(h => h.Hint(It.IsAny<string>()), Times.Exactly(2));
+    }
+
+    [Test]
+    public async Task Buy_ErrorAfterTheWindow_IsIgnored()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += AuctionOpenWatch.Window + TimeSpan.FromSeconds(1);
+
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid1");
+        hints.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task Buy_APurchaseEndsTheFlow()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+
+        await Chat("You purchased Bee for 1,000 coins!");
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid1");
+        hints.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task ErrorLineWithoutAFlow_DoesNothing()
+    {
+        SetupBuy();
+        socket.SessionInfo.AuctionWatch = null;
+
+        await Chat(GoneLine);
+
+        socket.Executed.Should().BeEmpty();
+        hints.VerifyNoOtherCalls();
+        socket.SessionInfo.AuctionWatch.Should().BeNull("sessions without a flow carry no state");
+    }
+
+    [Test]
+    public async Task OpenedFlipAuction_GoneError_HintsTheSellerOnly()
+    {
+        SetupBuy();
+        socket.SessionInfo.AuctionWatch = new AuctionOpenWatch();
+        socket.SessionInfo.AuctionWatch.Opened("flipseller");
+
+        await Chat(GoneLine);
+
+        hints.Verify(h => h.Hint("flipseller"), Times.Once);
+        socket.Executed.Should().BeEmpty();
+        socket.AllText.Should().NotContain("All ");
+    }
+
+    [Test]
+    public async Task Buy_NoAuctionFound_SaysSoWithoutOpeningAnything()
+    {
+        SetupBuy(0);
+
+        await Run("buy PET_BEE COMMON");
+
+        socket.Executed.Should().BeEmpty();
+        socket.AllText.Should().Contain("No active auction found");
+    }
+
+    [TestCase("buy")]
+    [TestCase("buy PET_BEE")]
+    [TestCase("buy PET_BEE NOTATIER")]
+    [TestCase("buy PET_BEE;/x COMMON")]
+    public async Task Buy_WithBadArguments_ShowsUsageAndLooksNothingUp(string args)
+    {
+        SetupBuy();
+
+        await Run(args);
+
+        socket.AllText.Should().Contain("Use /cofl op buy");
+        auctions.VerifyNoOtherCalls();
+        socket.Executed.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Buy_NonPremPlus_GetsThePurchasePromptAndNoAuction()
+    {
+        SetupBuy();
+        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.PREMIUM);
+
+        await Run("buy PET_BEE COMMON");
+
+        socket.AllText.Should().Contain("premium plus");
+        auctions.VerifyNoOtherCalls();
+        socket.Executed.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Buy_FirstOpenOffersANextButton()
+    {
+        SetupBuy();
+
+        await Run("buy PET_BEE COMMON");
+
+        socket.AllParts.Should().Contain(p => p.onClick == AuctionOpenWatch.NextCommand);
+    }
+
+    [Test]
+    public async Task Buy_TwoErrorBatchesWithinTheGuard_OpenOnlyTheSecondCandidate()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += Reply;
+        await Chat(GoneLine);
+
+        now += TimeSpan.FromMilliseconds(100);
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid2");
+        hints.Verify(h => h.Hint("seller1"), Times.Once);
+        hints.Verify(h => h.Hint("seller2"), Times.Never);
+    }
+
+    [Test]
+    public async Task Buy_ErrorAfterTheGuard_OpensTheThirdCandidate()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += Reply;
+        await Chat(GoneLine);
+
+        now += Reply;
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid2", "/viewauction uuid3");
+        hints.Verify(h => h.Hint("seller2"), Times.Once);
+    }
+
+    [Test]
+    public async Task Buy_ManualNext_OpensTheNextWithoutHinting()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += TimeSpan.FromMilliseconds(600);
+
+        await Run("buy next");
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid2");
+        hints.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task Buy_ManualNextTwiceWithin500Ms_OpensOnlyOnce()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += TimeSpan.FromMilliseconds(600);
+
+        await Run("buy next");
+        now += TimeSpan.FromMilliseconds(100);
+        await Run("buy next");
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid2");
+        socket.AllText.Should().NotContain("no other auction", "a double click is not an error");
+    }
+
+    [Test]
+    public async Task Buy_FirstErrorLandingAt800Ms_IsNotSwallowedByAGuard()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += Reply;
+
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid2");
+        hints.Verify(h => h.Hint("seller1"), Times.Once);
+    }
+
+    [Test]
+    public async Task Buy_ErrorWithinTheAdvanceGuard_IsIgnoredButALaterOneAdvances()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += Reply;
+        await Chat(GoneLine);
+
+        now += TimeSpan.FromMilliseconds(300);
+        await Chat(GoneLine);
+        socket.Executed.Should().HaveCount(2);
+
+        now += TimeSpan.FromMilliseconds(200);
+        await Chat(GoneLine);
+        socket.Executed.Should().HaveCount(3);
+    }
+
+    [Test]
+    public async Task Buy_ManualNextWithoutAFlowOrAtTheEnd_SaysSo()
+    {
+        SetupBuy(1);
+        await Run("buy next");
+        await Run("buy PET_BEE COMMON");
+        now += TimeSpan.FromMilliseconds(600);
+        await Run("buy next");
+
+        socket.Executed.Should().Equal("/viewauction uuid1");
+        socket.AllText.Should().Contain("no other auction").And.NotContain("Use /cofl op buy <");
+    }
+
+    [Test]
+    public async Task Buy_DoubleStartWithinTheGuard_OpensOnce()
+    {
+        SetupBuy();
+
+        await Run("buy PET_BEE COMMON");
+        await Run("buy PET_BEE COMMON");
+
+        socket.Executed.Should().Equal("/viewauction uuid1");
+    }
+
+    [Test]
+    public async Task Buy_RunAgainAfterTheDedupeWindow_StartsOver()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += AuctionOpenWatch.StartDedupe + TimeSpan.FromMilliseconds(100);
+
+        await Run("buy PET_BEE COMMON");
+
+        socket.Executed.Should().Equal("/viewauction uuid1", "/viewauction uuid1");
+    }
+
+    [Test]
+    public async Task Buy_ColoredPurchaseLine_EndsTheFlow()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+
+        await Chat("§aYou purchased Bee for 1,000 coins!");
+        now += Reply;
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid1");
+    }
+
+    [Test]
+    public async Task Buy_AFailingSocketSend_DoesNotStopTheRestOfTheBatch()
+    {
+        SetupBuy();
+        await Run("buy PET_BEE COMMON");
+        now += Reply;
+        socket.ThrowOnExecute = true;
+
+        await Chat(GoneLine, "Profile ID: abc-123");
+
+        socket.SessionInfo.ProfileId.Should().Be("abc-123");
+    }
+
+    [Test]
+    public async Task Buy_LookupFailure_SaysSoInsteadOfNoAuctionFound()
+    {
+        SetupBuy();
+        auctions.Setup(a => a.Cheapest(It.IsAny<string>(), It.IsAny<Tier>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<IReadOnlyCollection<string>>()))
+            .ThrowsAsync(new InvalidOperationException("db down"));
+
+        await Run("buy PET_BEE COMMON");
+
+        socket.AllText.Should().Contain("Couldn't look up auctions").And.NotContain("No active auction found");
+        socket.Executed.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Buy_RunAgainAfterExhaustion_ExcludesTheAuctionsKnownToBeGone()
+    {
+        SetupBuy(2);
+        await Run("buy PET_BEE COMMON");
+        now += Reply;
+        await Chat(GoneLine);
+        now += Reply;
+        await Chat(GoneLine);
+        now += TimeSpan.FromSeconds(1);
+
+        await Run("buy PET_BEE COMMON");
+
+        auctions.Verify(a => a.Cheapest("PET_BEE", Tier.COMMON, It.IsAny<string>(), 5,
+            It.Is<IReadOnlyCollection<string>>(g => g.Count == 2 && g.Contains("uuid1") && g.Contains("uuid2"))), Times.Once);
     }
 }
