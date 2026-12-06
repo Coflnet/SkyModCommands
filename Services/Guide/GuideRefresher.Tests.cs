@@ -1,0 +1,255 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using AwesomeAssertions;
+using Coflnet.Sky.Commands.MC;
+using Coflnet.Sky.PlayerState.Client.Api;
+using Coflnet.Sky.PlayerState.Client.Model;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using NUnit.Framework;
+
+namespace Coflnet.Sky.ModCommands.Services;
+
+public class GuideRefresherTests
+{
+    private readonly List<Response> sent = new();
+    private Mock<IRecommendationApi> api;
+    private GuideRefresher refresher;
+    private DateTime now;
+    private bool active;
+    private FocusSnapshot snapshot;
+    private DateTime? nextEvent;
+    private ListLogger logger;
+
+    [SetUp]
+    public void Setup()
+    {
+        sent.Clear();
+        now = new DateTime(2026, 12, 5, 12, 0, 0, DateTimeKind.Utc);
+        active = true;
+        nextEvent = null;
+        snapshot = new FocusSnapshot
+        {
+            Revision = 1, Status = "ok",
+            Focus = new Recommendation { Kind = "kat", Id = "kat:collect", Title = "Kat is done", Steps = new List<GuideStep>() }
+        };
+        api = new Mock<IRecommendationApi>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ReturnsAsync(() => snapshot);
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new RecommendationPlan { NextEventAt = nextEvent });
+        var socket = new Mock<IMinecraftSocket>();
+        socket.SetupGet(s => s.Version).Returns("2.0.0");
+        socket.SetupGet(s => s.SessionInfo).Returns(new SessionInfo { McName = "Ekwav" });
+        socket.Setup(s => s.FormatPrice(It.IsAny<double>())).Returns<double>(p => p.ToString("N0"));
+        socket.Setup(s => s.Send(It.IsAny<Response>())).Callback<Response>(sent.Add);
+        var service = new RecommendationService(api.Object, NullLogger<RecommendationService>.Instance);
+        var slot = new GuideSlot(socket.Object, () => active, null, () => now);
+        logger = new ListLogger();
+        refresher = new GuideRefresher(socket.Object, slot, () => service, () => active, () => now, logger);
+    }
+
+    private async Task<bool> Activity()
+    {
+        var started = refresher.OnActivity();
+        await refresher.Idle;
+        return started;
+    }
+
+    [Test]
+    public async Task ActivityPullsTheFocusAndDrawsIt()
+    {
+        (await Activity()).Should().BeTrue();
+
+        sent.Should().ContainSingle();
+        sent[0].data.Should().Contain("Kat is done");
+    }
+
+    [Test]
+    public async Task ActivityIsDebouncedToOncePerFortyFiveSeconds()
+    {
+        await Activity();
+        now = now.AddSeconds(44);
+        (await Activity()).Should().BeFalse();
+        now = now.AddSeconds(2);
+        (await Activity()).Should().BeTrue();
+
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Test]
+    public async Task UnchangedRevisionAndContentDoNotRedraw()
+    {
+        await Activity();
+        now = now.AddSeconds(46);
+        await Activity();
+
+        sent.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task ARestartedRevisionCounterStillRedraws()
+    {
+        snapshot.Revision = 50;
+        await Activity();
+        snapshot.Revision = 2;
+        snapshot.Focus.Title = "Forge is done";
+        now = now.AddSeconds(46);
+        await Activity();
+
+        sent.Should().HaveCount(2);
+    }
+
+    [Test]
+    public async Task InactiveSessionsNeverCallTheService()
+    {
+        active = false;
+
+        (await Activity()).Should().BeFalse();
+
+        api.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task ThePlansNextEventTriggersARefreshOnThePing()
+    {
+        nextEvent = now.AddMinutes(3);
+        await Activity();
+        snapshot.Focus.Title = "Forge is done";
+
+        now = now.AddMinutes(1);
+        refresher.Tick().Should().BeFalse();
+        now = now.AddMinutes(3);
+        refresher.Tick().Should().BeTrue();
+        await refresher.Idle;
+
+        sent.Last().data.Should().Contain("Forge is done");
+    }
+
+    [Test]
+    public async Task ARefreshNowIgnoresTheDebounce()
+    {
+        await Activity();
+        snapshot.Revision = 2;
+        snapshot.Focus.Title = "Forge is done";
+
+        await refresher.RefreshNow();
+
+        sent.Last().data.Should().Contain("Forge is done");
+    }
+
+    [Test]
+    public async Task AFailingServiceNeverThrowsOutOfTheBackgroundRefresh()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ThrowsAsync(new TimeoutException());
+
+        var run = async () => await Activity();
+
+        await run.Should().NotThrowAsync();
+        sent.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task FailuresBackOffExponentiallyAndASuccessResets()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ThrowsAsync(new TimeoutException());
+        var waits = new List<TimeSpan>();
+        for (var i = 0; i < 4; i++)
+        {
+            await Activity();
+            waits.Add(refresher.FocusBackoff.Current);
+            now = now.AddMinutes(10);
+        }
+        waits.Should().Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(40), TimeSpan.FromSeconds(80));
+
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ReturnsAsync(snapshot);
+        await Activity();
+
+        refresher.FocusBackoff.Current.Should().Be(TimeSpan.Zero);
+        sent.Should().ContainSingle();
+    }
+
+    [Test]
+    public void BackoffIsCappedAtFiveMinutes()
+    {
+        var backoff = new RefreshBackoff();
+        TimeSpan last = default;
+        for (var i = 0; i < 12; i++)
+            last = backoff.Failed(now);
+
+        last.Should().Be(TimeSpan.FromMinutes(5));
+        backoff.IsWaiting(now.AddMinutes(4)).Should().BeTrue();
+        backoff.IsWaiting(now.AddMinutes(6)).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task APlanOutageBacksOffTheLookupWithoutBlockingTheFocus()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ThrowsAsync(new TimeoutException());
+
+        await Activity();
+        refresher.PlanBackoff.Current.Should().Be(TimeSpan.FromSeconds(10));
+        now = now.AddMinutes(6);
+        await Activity();
+
+        refresher.PlanBackoff.Current.Should().Be(TimeSpan.FromSeconds(20));
+        refresher.FocusBackoff.Current.Should().Be(TimeSpan.Zero);
+    }
+
+    [Test]
+    public async Task ActivityDuringTheBackoffDoesNotCallTheService()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ThrowsAsync(new TimeoutException());
+        for (var i = 0; i < 4; i++)
+        {
+            await Activity();
+            now = now.AddMinutes(10);
+        }
+        now = now.AddSeconds(-540);
+
+        (await Activity()).Should().BeFalse("the 80 s backoff of the fourth failure is not over");
+    }
+
+    [Test]
+    public async Task ANullSnapshotIsAFailureNotASuccess()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ReturnsAsync((FocusSnapshot)null);
+
+        await Activity();
+
+        refresher.FocusBackoff.Current.Should().Be(TimeSpan.FromSeconds(10));
+        sent.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task EachFailureLogsOneWarningAndOnlyTheFirstOfAStreakHasTheStackTrace()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ThrowsAsync(new TimeoutException());
+
+        await Activity();
+        now = now.AddMinutes(10);
+        await Activity();
+
+        var warnings = logger.Entries.Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning).ToList();
+        warnings.Should().HaveCount(2);
+        warnings[0].Exception.Should().NotBeNull();
+        warnings[1].Exception.Should().BeNull();
+    }
+
+    [Test]
+    public async Task AnEventLearnedByARunTriggeredByTheTickIsNotLost()
+    {
+        nextEvent = now.AddMinutes(3);
+        await Activity();
+        now = now.AddMinutes(6);
+        nextEvent = now.AddMinutes(4);
+
+        refresher.Tick().Should().BeTrue();
+        await refresher.Idle;
+        now = now.AddMinutes(5);
+
+        refresher.Tick().Should().BeTrue("the event learned during the run is due");
+    }
+}

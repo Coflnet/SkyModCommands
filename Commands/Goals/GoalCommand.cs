@@ -7,6 +7,7 @@ using Coflnet.Sky.Commands.Shared.Goals;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.Crafts.Client.Api;
 using Coflnet.Sky.Items.Client.Api;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -114,6 +115,7 @@ public class GoalCommand : McCommand
                     Source = "mod", BazaarFlip = new(), Root = new GoalStep { Kind = StepKind.Sell, ItemTag = tag, Quantity = amount } };
                 list.Goals.Add(flip);
                 list.FocusId = flip.Id;
+                GuideSession.ExpectGoal(socket);
                 await SaveGoals(socket, userId, list);
                 socket.Dialog(db => db.MsgLine($"Tracking {flip.Title}. Open your inventory to show the guide. New orders and final claims are tracked; existing holdings do not complete this flip."));
                 return;
@@ -157,6 +159,7 @@ public class GoalCommand : McCommand
             t => names.GetValueOrDefault(t, t), "mod");
         list.Goals.Add(goal);
         list.FocusId ??= goal.Id;
+        GuideSession.ExpectGoal(socket);
         await SaveGoals(socket, userId, list);
         socket.Dialog(db => db.MsgLine($"Tracking {goal.Title}: open your inventory to see the steps"));
     }

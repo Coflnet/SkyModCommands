@@ -1670,6 +1670,7 @@ namespace Coflnet.Sky.Commands.MC
                     socket.Send(Response.Create("ping", 0));
                 }
                 SendReminders();
+                TickGuide();
                 socket.TryAsyncTimes(async () =>
                 {
                     await RemoveTempFilters();
@@ -1861,6 +1862,24 @@ namespace Coflnet.Sky.Commands.MC
                     || !socket.LastSent.Any(s => s.Auction.Start > DateTime.UtcNow.AddMinutes(-3)))
                     UpdateConnectionTier(tier, span);
             }, "refresh access and resub to flips");
+        }
+
+        /// <summary>Re-sends the advisor display before its lifetime lapses and starts due refreshes, both without waiting</summary>
+        internal void TickGuide()
+        {
+            var guide = SessionInfo.Guide;
+            if (guide == null)
+                return;
+            try
+            {
+                guide.Slot.Tick();
+                guide.Refresher.Tick();
+            }
+            catch (Exception e)
+            {
+                // the advisor must never break the ping: the rest of it (temp filters, connection checks) still has to run
+                dev.Logger.Instance.Error(e, "advisor tick");
+            }
         }
 
         private void SendReminders()

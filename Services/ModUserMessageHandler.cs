@@ -30,7 +30,7 @@ public static class ModUserMessageHandler
                 case ModUserChannel.DisplayKind:
                     if (!BazaarOrderDisplay.Supports(socket) || msg.Display == null)
                         break;
-                    socket.Send(Response.Create("infoDisplay", msg.Display.ToObject<InfoDisplay>()));
+                    ForwardDisplay(socket, msg.Display);
                     break;
                 case ModUserChannel.ExpectKind:
                     if (!string.IsNullOrWhiteSpace(msg.Command))
@@ -43,5 +43,16 @@ public static class ModUserMessageHandler
             Console.WriteLine($"failed to handle user message {msg?.Kind}: {e}");
         }
         return true;
+    }
+
+    /// <summary>Slot 3 belongs to the <see cref="GuideSlot"/>, which decides between goals and advisor; other slots go straight to the mod.</summary>
+    private static void ForwardDisplay(IMinecraftSocket socket, JObject display)
+    {
+        if (display.Value<int?>("id") == GuideDisplayRenderer.DisplayId)
+        {
+            GuideSession.OnGoalDisplay(socket, display);
+            return;
+        }
+        socket.Send(Response.Create("infoDisplay", display.ToObject<InfoDisplay>()));
     }
 }

@@ -4,6 +4,7 @@ using System.Linq;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.ModCommands.Models;
+using Coflnet.Sky.ModCommands.Services;
 using Newtonsoft.Json;
 using StackExchange.Redis;
 
@@ -50,6 +51,9 @@ namespace Coflnet.Sky.Commands.MC
         public bool LbinWarningSent { get; internal set; }
 
         public bool VerifiedMc;
+        /// <summary>Advisor display state of this session, created on first use</summary>
+        [JsonIgnore]
+        public GuideSession? Guide;
         /// <summary>
         /// Wherever the user wants to receive flips or not 
         /// </summary>

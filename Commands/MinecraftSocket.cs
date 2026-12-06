@@ -11,6 +11,7 @@ using WebSocketSharp;
 using WebSocketSharp.Server;
 using Microsoft.Extensions.DependencyInjection;
 using Coflnet.Sky.ModCommands.Dialogs;
+using Coflnet.Sky.ModCommands.Services;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.Threading;
@@ -240,6 +241,7 @@ namespace Coflnet.Sky.Commands.MC
             Commands.Add<CraftBreakDownCommand>();
             Commands.Add<CookieCommand>();
             Commands.Add<GoalCommand>();
+            Commands.Add<OptimizeCommand>("op");
             Commands.Add<FlipSentOnProxy>();
             Commands.Add<SlowDownCommand>();
             Commands.Add<CheapAttribCommand>("ca");
@@ -753,6 +755,7 @@ namespace Coflnet.Sky.Commands.MC
                 if (IsClosed)
                     return;
                 await command.Execute(this, a.data).ConfigureAwait(false);
+                GuideSession.NotifyActivity(this, command);
             }
             catch (Coflnet.Sky.PlayerState.Client.Client.ApiException e)
             {

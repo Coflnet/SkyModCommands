@@ -73,6 +73,39 @@ public class ModUserMessageHandlerTests
     }
 
     [Test]
+    public void OtherSlotsBypassTheGuideSlot()
+    {
+        var message = Display();
+        message.Display["id"] = 2;
+
+        ModUserMessageHandler.HandleUserMessage(socket.Object, message);
+
+        JsonConvert.DeserializeObject<InfoDisplay>(sent.Single().data).Id.Should().Be(2);
+        socket.Object.SessionInfo.Guide.Should().BeNull("slot 2 never touches the arbiter");
+    }
+
+    [Test]
+    public void IneligibleSessionsGetTheGoalDisplayForwardedWithoutAGuideSession()
+    {
+        ModUserMessageHandler.HandleUserMessage(socket.Object, Display());
+
+        socket.Object.SessionInfo.Guide.Should().BeNull();
+        JsonConvert.DeserializeObject<InfoDisplay>(sent.Single().data).Id.Should().Be(3);
+    }
+
+    [Test]
+    public void ASessionThatAlreadyHasAGuideKeepsRoutingTheGoalDisplayThroughTheSlot()
+    {
+        var slot = new GuideSlot(socket.Object, () => false);
+        socket.Object.SessionInfo.Guide = new GuideSession(slot, new GuideRefresher(socket.Object, slot, () => null, () => false));
+
+        ModUserMessageHandler.HandleUserMessage(socket.Object, Display());
+
+        slot.HasGoals.Should().BeTrue();
+        sent.Should().ContainSingle("not opted in, so the slot forwards it unchanged");
+    }
+
+    [Test]
     public void DisplaySentUnchangedOnNewerVersion()
     {
         ModUserMessageHandler.HandleUserMessage(socket.Object, Display());

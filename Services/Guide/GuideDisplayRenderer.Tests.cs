@@ -1,0 +1,265 @@
+using System.Collections.Generic;
+using System.Linq;
+using AwesomeAssertions;
+using Coflnet.Sky.Commands.Shared.Goals;
+using Coflnet.Sky.PlayerState.Client.Model;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using Newtonsoft.Json;
+
+namespace Coflnet.Sky.ModCommands.Services;
+
+public class GuideDisplayRendererTests
+{
+    private static string Format(double value) => value.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static Recommendation Composter(double? min = 1, double? max = 2, double? profit = 410_000)
+        => new()
+        {
+            Kind = "composter",
+            Id = "composter:collect",
+            Type = "collect",
+            Title = "Composter is full",
+            Summary = "Collect and refill the composter",
+            Value = new ValueEstimate { OneOffProfit = profit, ActiveMinutesMin = min, ActiveMinutesMax = max },
+            Steps = new List<GuideStep>
+            {
+                new() { Text = "Warp to the garden", OnClick = "/warp garden", Status = "todo" },
+                new() { Text = "Open the composter", Status = "todo" }
+            }
+        };
+
+    private static Recommendation Next(string title = "Forge is ready")
+        => new()
+        {
+            Kind = "forge", Id = "forge:collect", Title = title,
+            Value = new ValueEstimate { OneOffProfit = 90_000, ActiveMinutesMin = 1, ActiveMinutesMax = 2 }
+        };
+
+    private static FocusSnapshot Snapshot(Recommendation focus, bool pinned = false, params Recommendation[] queue)
+        => new() { Revision = 4, Focus = focus, Pinned = pinned, Status = "ok", Queue = queue.ToList() };
+
+    private static InfoDisplayDto Render(FocusSnapshot snapshot) => GuideDisplayRenderer.Render(snapshot, Format);
+
+    [Test]
+    public void TitleLineShowsValueAndRange()
+    {
+        var title = Render(Snapshot(Composter())).Lines[0];
+
+        title.Text.Should().Be("§6§lComposter is full §a+410,000 §8· §b1–2 min");
+        title.OnClick.Should().Be("/cofl op");
+        title.Hover.Should().Contain("Collect and refill the composter").And.Contain("Takes about 1–2 minutes of your time, travel included");
+    }
+
+    [Test]
+    public void EqualMinAndMaxShowOneNumber()
+    {
+        var title = Render(Snapshot(Composter(3, 3))).Lines[0];
+
+        title.Text.Should().EndWith("§8· §b3 min");
+        title.Hover.Should().Contain("Takes about 3 minutes");
+    }
+
+    [Test]
+    public void ActiveTasksWithoutRangeShowNoRange()
+    {
+        var task = Composter(null, null);
+        task.Type = "active_task";
+
+        Render(Snapshot(task)).Lines[0].Text.Should().Be("§6§lComposter is full §a+410,000");
+    }
+
+    [Test]
+    public void UnknownValueIsLeftOutInsteadOfZero([Values(null, 0d)] double? profit)
+    {
+        var title = Render(Snapshot(Composter(profit: profit))).Lines[0];
+
+        title.Text.Should().Be("§6§lComposter is full §8· §b1–2 min");
+    }
+
+    [Test]
+    public void CoinsPerHourAndPaybackAreFormatted()
+    {
+        var hourly = Composter();
+        hourly.Value = new ValueEstimate { CoinsPerHour = 2_000_000 };
+        var investment = Composter();
+        investment.Type = "investment";
+        investment.Value = new ValueEstimate { PaybackHours = 12.5, OneOffProfit = 5 };
+
+        Render(Snapshot(hourly)).Lines[0].Text.Should().Contain("§a+2,000,000/h");
+        Render(Snapshot(investment)).Lines[0].Text.Should().Contain("§apayback 12.5h");
+    }
+
+    [Test]
+    public void PinnedFocusIsMarked()
+    {
+        Render(Snapshot(Composter(), pinned: true)).Lines[0].Text.Should().EndWith(" §7(pinned)");
+    }
+
+    [Test]
+    public void NowLineClickRunsTheStepCommand()
+    {
+        var now = Render(Snapshot(Composter())).Lines[1];
+
+        now.Text.Should().Be("§eNow: §fWarp to the garden");
+        now.OnClick.Should().Be("/warp garden");
+    }
+
+    [Test]
+    public void NowLineSkipsDoneStepsAndShowsProgress()
+    {
+        var focus = Composter();
+        focus.Steps[0].Status = "done";
+        focus.Steps[1].Done = 18;
+        focus.Steps[1].Total = 22;
+
+        var now = Render(Snapshot(focus)).Lines[1];
+
+        now.Text.Should().Be("§eNow: §fOpen the composter §7(18/22)");
+        now.OnClick.Should().BeNull();
+        now.Hover.Should().Be("Moves on by itself once the game shows it is done");
+    }
+
+    [Test]
+    public void ActiveTaskShowsItsLiveStatusAsNow()
+    {
+        var focus = Composter(null, null);
+        focus.Type = "active_task";
+        focus.LiveStatus = "1.2M coins/h over the last 10 min";
+
+        Render(Snapshot(focus)).Lines[1].Text.Should().Be("§eNow: §f1.2M coins/h over the last 10 min");
+    }
+
+    [Test]
+    public void ThenLineShowsTheNextOpenStep()
+    {
+        var lines = Render(Snapshot(Composter())).Lines;
+
+        lines[2].Text.Should().Be("§7Then: Open the composter");
+    }
+
+    [Test]
+    public void NoThenLineOnTheLastStep()
+    {
+        var focus = Composter();
+        focus.Steps[0].Status = "done";
+
+        var lines = Render(Snapshot(focus, false, Next())).Lines;
+
+        lines.Select(l => l.Text).Should().NotContain(t => t.StartsWith("§7Then:"));
+    }
+
+    [Test]
+    public void OnlyTheFirstQueueEntryBecomesTheNextTaskLine()
+    {
+        var lines = Render(Snapshot(Composter(), false, Next("Forge is ready"), Next("Kat is done"))).Lines;
+
+        var next = lines.Where(l => l.Text.StartsWith("§7Next task:")).ToList();
+        next.Should().ContainSingle();
+        next[0].Text.Should().Be("§7Next task: §fForge is ready §a+90,000 §8· §b1–2 min");
+        next[0].OnClick.Should().Be("/cofl op focus forge forge:collect");
+    }
+
+    [Test]
+    public void EmptyQueueHasNoNextTaskLine()
+    {
+        Render(Snapshot(Composter())).Lines.Select(l => l.Text).Should().NotContain(t => t.StartsWith("§7Next task:"));
+    }
+
+    [Test]
+    public void ControlRowHasPartsAndAFallbackForOldMods()
+    {
+        var row = Render(Snapshot(Composter())).Lines.Last();
+        var json = JObject.Parse(JsonConvert.SerializeObject(row));
+
+        row.OnClick.Should().Be("/cofl op more composter composter:collect");
+        row.Hover.Should().Be("Click for skip, snooze and more");
+        var parts = (JArray)json["parts"];
+        parts.Where(p => p["onClick"] != null && p["onClick"].Type != JTokenType.Null).Select(p => (string)p["onClick"]).Should().Equal(
+            "/cofl op skip composter composter:collect",
+            "/cofl op snooze composter composter:collect 2h",
+            "/cofl op more composter composter:collect");
+        parts.Select(p => (string)p["text"]).Should().Contain(new[] { "§c[Skip]", "§e[Snooze 2h]", "§7[More]" });
+        ((string)json["text"]).Should().Be("§c[Skip] §e[Snooze 2h] §7[More]");
+    }
+
+    [Test]
+    public void AtMostFiveLines()
+    {
+        Render(Snapshot(Composter(), true, Next(), Next("x"), Next("y"))).Lines.Should().HaveCount(5);
+    }
+
+    [Test]
+    public void NoFocusShowsOneIdleLine([Values(null, "idle")] string status)
+    {
+        var display = Render(new FocusSnapshot { Status = status ?? "unavailable" });
+
+        display.Lines.Should().ContainSingle().Which.Text.Should().Contain("Nothing worth doing right now");
+        display.Id.Should().Be(3);
+        display.Ttl.Should().Be(600);
+    }
+
+    [Test]
+    public void FinishedPinOffersUnpin()
+    {
+        var display = Render(new FocusSnapshot { Pinned = true, Status = "done" });
+
+        display.Lines.Should().ContainSingle().Which.OnClick.Should().Be("/cofl op unpin");
+    }
+
+    [Test]
+    public void HashChangesWithContent()
+    {
+        var a = GuideDisplayRenderer.Hash(Render(Snapshot(Composter())));
+        var b = GuideDisplayRenderer.Hash(Render(Snapshot(Composter(profit: 1))));
+
+        a.Should().NotBe(b);
+        a.Should().Be(GuideDisplayRenderer.Hash(Render(Snapshot(Composter()))));
+    }
+
+    [TestCase("composter:collect;/warp"), TestCase("a\nb"), TestCase("")]
+    public void UnsafeIdsGetNoControlRowAndNoFocusClick(string badId)
+    {
+        var focus = Composter();
+        focus.Id = badId;
+        var next = Next();
+        next.Id = badId;
+
+        var lines = Render(Snapshot(focus, false, next)).Lines;
+
+        lines.Should().NotContain(l => l.Parts != null, "no control row");
+        lines.Select(l => l.OnClick).Should().NotContain(c => c != null && c.Contains(" focus ") || c != null && c.Contains(" skip "));
+        lines.Should().Contain(l => l.Text.StartsWith("§7Next task:") && l.OnClick == null);
+    }
+
+    [Test]
+    public void IdsWithSpacesAndColonsAreKept()
+    {
+        var focus = Composter();
+        focus.Id = "active_task:Mithril Mining";
+
+        Render(Snapshot(focus)).Lines.Should().Contain(l => l.Parts != null);
+    }
+
+    [TestCase("/warp garden", "/warp garden"), TestCase("warp garden", null), TestCase("/warp\ngarden", null), TestCase("", null), TestCase(null, null)]
+    public void OnlySingleLineCommandsFromTheServerAreClickable(string command, string expected)
+    {
+        var focus = Composter();
+        focus.Steps[0].OnClick = command;
+
+        var now = Render(Snapshot(focus)).Lines[1];
+
+        now.OnClick.Should().Be(expected);
+        if (expected == null)
+            now.Hover.Should().Be("Moves on by itself once the game shows it is done");
+    }
+
+    [Test]
+    public void OverlongServerCommandsAreNotClickable()
+    {
+        var focus = Composter();
+        focus.Steps[0].OnClick = "/" + new string('a', 256);
+
+        Render(Snapshot(focus)).Lines[1].OnClick.Should().BeNull();
+    }
+}

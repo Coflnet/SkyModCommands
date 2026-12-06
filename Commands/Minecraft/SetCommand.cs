@@ -74,6 +74,8 @@ public class SetCommand : McCommand
             var doc = updater.GetDocFor(name);
             if (doc.RealName == nameof(ModSettings.HideBazaarOrderDisplay))
                 Coflnet.Sky.ModCommands.Services.BazaarOrderDisplay.Send(socket);
+            if (doc.RealName == nameof(ModSettings.HideAdvisorDisplay))
+                Coflnet.Sky.ModCommands.Services.GuideSession.For(socket).Slot.Refresh();
             socket.SendMessage(new ChatPart($"{COFLNET}Set {McColorCodes.AQUA}{doc.RealName}{DEFAULT_COLOR} to {McColorCodes.WHITE}{finalValue}", null, doc.Info));
             if (page > 0)
                 await PrintSettingsPage(socket, page);
