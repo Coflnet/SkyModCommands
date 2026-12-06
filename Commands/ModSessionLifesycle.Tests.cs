@@ -345,9 +345,11 @@ public class ModSessionLifesycleTests
         {
             return null; // don't trace in test
         }
+        /// <summary>Thread-safe: background follow-ups (plan refinement) send while the test reads.</summary>
         public override bool SendMessage(params ChatPart[] parts)
         {
-            Messages.Add(parts);
+            lock (Messages)
+                Messages.Add(parts);
             return true;
         }
         public List<Exception> Errors = new();

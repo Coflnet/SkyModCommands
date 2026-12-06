@@ -23,6 +23,14 @@ public class GuideSession
     private readonly Func<DateTime> clock;
     private readonly object sync = new();
     private Task loading;
+    /// <summary>Wait between reads of a plan the server is still refining after <c>/cofl op</c> showed it.</summary>
+    internal TimeSpan PlanRefineDelay { get; set; } = TimeSpan.FromSeconds(3);
+    /// <summary>Reads before the user is told to ask again (about 15 s with the default delay).</summary>
+    internal int PlanRefineAttempts { get; set; } = 5;
+
+    /// <summary>The mod session closed: stops the delayed follow-ups.</summary>
+    public void Close() => Refresher?.Stop();
+
     /// <summary>A settings outage must not be hammered by every eligible session: 1 min, doubling up to 30 min.</summary>
     public RefreshBackoff ChoiceBackoff { get; } = new(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(30));
 
@@ -55,6 +63,18 @@ public class GuideSession
         _ = guide.EnsureChoiceLoaded();
         if (GuideGate.IsActive(socket))
             guide.Refresher.OnActivity();
+    }
+
+    /// <summary>
+    /// SkyUserState re-evaluated the focus after a player update and it changed: refresh right away. Only sessions
+    /// that already run the advisor react; nothing is created for the others.
+    /// </summary>
+    public static void OnFocusChanged(IMinecraftSocket socket, long revision)
+    {
+        var guide = socket.SessionInfo?.Guide;
+        if (guide == null || !GuideGate.IsActive(socket))
+            return;
+        guide.Refresher.OnPush(revision);
     }
 
     /// <summary>Slot 3 belongs to the slot arbiter. The goal display passes through unchanged until the user opted in.</summary>

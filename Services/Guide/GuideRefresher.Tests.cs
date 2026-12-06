@@ -252,4 +252,201 @@ public class GuideRefresherTests
 
         refresher.Tick().Should().BeTrue("the event learned during the run is due");
     }
+
+    private Mock<IRecommendationApi> GateFocus(TaskCompletionSource gate)
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .Returns(async (string _, int _, CancellationToken _) =>
+            {
+                await gate.Task;
+                return snapshot;
+            });
+        return api;
+    }
+
+    private void VerifyFocusReads(int count)
+        => api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()), Times.Exactly(count));
+
+    [Test]
+    public async Task APushRefreshesRightAway_DespiteTheActivityDebounce()
+    {
+        await Activity();
+        snapshot.Revision = 2;
+        snapshot.Focus.Title = "Claim the Forge";
+        now = now.AddSeconds(1);
+
+        refresher.OnPush(2).Should().BeTrue();
+        await refresher.Idle;
+
+        sent.Last().data.Should().Contain("Claim the Forge");
+    }
+
+    [Test]
+    public async Task APushOfTheRevisionAlreadyShown_IsIgnored()
+    {
+        await Activity();
+
+        refresher.OnPush(1).Should().BeFalse();
+
+        VerifyFocusReads(1);
+    }
+
+    [Test]
+    public async Task PushesDuringARunningRefresh_CoalesceIntoOneFollowUp()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        GateFocus(gate);
+        refresher.OnPush(2).Should().BeTrue();
+        var first = refresher.Idle;
+
+        refresher.OnPush(3).Should().BeFalse("a refresh is running");
+        refresher.OnPush(4).Should().BeFalse();
+        snapshot.Revision = 4;
+        gate.SetResult();
+        await first;
+        await refresher.Idle;
+
+        VerifyFocusReads(2);
+        refresher.OnPush(4).Should().BeFalse("the follow-up showed revision 4");
+    }
+
+    [Test]
+    public async Task APushDuringARefreshNow_IsFollowedUp()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        GateFocus(gate);
+        var refresh = refresher.RefreshNow();
+
+        refresher.OnPush(2).Should().BeFalse("the refresh after a change is running");
+        snapshot.Revision = 2;
+        gate.SetResult();
+        await refresh;
+        await refresher.Idle;
+
+        VerifyFocusReads(2);
+    }
+
+    [Test]
+    public async Task APushDuringTheBackoff_IsIgnored()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ThrowsAsync(new TimeoutException());
+        await Activity();
+
+        refresher.OnPush(5).Should().BeFalse();
+
+        VerifyFocusReads(1);
+    }
+
+    [Test]
+    public void APushToAnInactiveSession_CallsNothing()
+    {
+        active = false;
+
+        refresher.OnPush(2).Should().BeFalse();
+
+        api.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task APendingPlan_IsReadAgainShortly_UntilItIsComplete()
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => ++reads == 1 ? PendingPlan() : new RecommendationPlan());
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(1);
+
+        await Activity();
+        await WaitFor(() => reads >= 2);
+        await refresher.Idle;
+
+        reads.Should().Be(2, "the complete plan ends the refinement");
+        VerifyFocusReads(2);
+    }
+
+    [Test]
+    public async Task APlanThatStaysPending_IsReadAgainOnlyAFewTimes()
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => { reads++; return PendingPlan(); });
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(1);
+
+        await Activity();
+        await WaitFor(() => reads > GuideRefresher.MaxRefinements);
+        await Task.Delay(100);
+        await refresher.Idle;
+
+        reads.Should().Be(GuideRefresher.MaxRefinements + 1);
+    }
+
+    [Test]
+    public async Task Stopping_EndsAWaitingRefinement()
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => { Interlocked.Increment(ref reads); return PendingPlan(); });
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(200);
+
+        await Activity();
+        refresher.Stop();
+        await Task.Delay(400);
+
+        reads.Should().Be(1);
+        refresher.Stopping.IsCancellationRequested.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task APushThatCannotStart_WhileTheRunnerChecksForAFollowUp_IsStillFetched()
+    {
+        // regression: the push marked its follow-up only after failing to start; a runner that released and
+        // checked in between found nothing, and the push was lost
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        GateFocus(gate);
+        using var runnerChecked = new ManualResetEventSlim();
+        var pusherWaiting = 0;
+        refresher.TestProbe = point =>
+        {
+            if (point == "followup-checked")
+                runnerChecked.Set();
+            if (point == "start-failed" && Interlocked.Exchange(ref pusherWaiting, 1) == 0)
+                runnerChecked.Wait(TimeSpan.FromSeconds(5));
+        };
+        refresher.OnPush(2).Should().BeTrue();
+        var first = refresher.Idle;
+
+        var push = Task.Run(() => refresher.OnPush(3));
+        await WaitFor(() => Volatile.Read(ref pusherWaiting) == 1);
+        gate.SetResult();
+        await first;
+        await push;
+        await Quiet();
+
+        VerifyFocusReads(2);
+    }
+
+    /// <summary>Waits until no refresh runs and none was started by a follow-up.</summary>
+    private async Task Quiet()
+    {
+        while (true)
+        {
+            var idle = refresher.Idle;
+            await idle;
+            await Task.Delay(2);
+            if (refresher.Idle == idle)
+                return;
+        }
+    }
+
+    private static RecommendationPlan PendingPlan() => new()
+    {
+        ProviderStatus = new List<RecommendationProviderStatus> { new() { Provider = "active_task", State = GuideRefresher.PendingState } }
+    };
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (!condition() && DateTime.UtcNow < until)
+            await Task.Delay(5);
+        condition().Should().BeTrue();
+    }
 }

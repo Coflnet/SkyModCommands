@@ -866,6 +866,7 @@ namespace Coflnet.Sky.Commands.MC
 
             ConSpan?.Dispose();
             OnConClose?.Invoke();
+            SessionInfo?.Guide?.Close();
             sessionLifesycle?.Dispose();
             TopBlocked.Clear();
             LastSent.Clear();

@@ -112,5 +112,22 @@ public class ModUserMessageHandlerTests
         var d = JsonConvert.DeserializeObject<InfoDisplay>(sent.Single().data);
         d.Lines[0].onClick.Should().Be("/cofl bzorder 32 Enchanted Diamond");
     }
+
+    [TestCase(null, "abc", true)]
+    [TestCase("0123456789abcdef0123456789abcdef", "01234567-89AB-CDEF-0123-456789ABCDEF", true)]
+    [TestCase("0123456789abcdef0123456789abcdef", "11234567-89ab-cdef-0123-456789abcdef", false)]
+    [TestCase("ABC", "abc", true)]
+    [TestCase("other", "abc", false)]
+    public void TheTargetAccountMatches_InEitherUuidForm(string target, string session, bool expected)
+        => ModUserMessageHandler.IsForThisAccount(target, session).Should().Be(expected);
+
+    [Test]
+    public void FocusChanged_WithoutAGuideSession_DoesNothing()
+    {
+        ModUserMessageHandler.HandleUserMessage(socket.Object, new() { Kind = ModUserChannel.FocusChangedKind, Revision = 3 }).Should().BeTrue();
+
+        sent.Should().BeEmpty();
+        socket.Object.SessionInfo.Guide.Should().BeNull();
+    }
 }
 #endif

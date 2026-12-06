@@ -35,13 +35,26 @@ public class OptimizeCommandTests
         public void AddService<T>(T service) where T : class => services[typeof(T)] = service;
         public override T GetService<T>() => services.TryGetValue(typeof(T), out var service) ? (T)service : Mock.Of<T>();
         public override void Dialog(Func<SocketDialogBuilder, DialogBuilder> creation)
-            => Dialogs.Add(creation(new SocketDialogBuilder(this)).Build());
+        {
+            var parts = creation(new SocketDialogBuilder(this)).Build();
+            lock (Dialogs)
+                Dialogs.Add(parts);
+        }
+        public int DialogCount { get { lock (Dialogs) return Dialogs.Count; } }
+        public string DialogText(int index) { lock (Dialogs) return string.Concat(Dialogs[index].Select(p => p.text)); }
         public override void ExecuteCommand(string command) => Executed.Add(command);
         public override void Send(Response response) { }
         public void SetupVersion(string version)
             => typeof(MinecraftSocket).GetProperty(nameof(Version))!.GetSetMethod(true)!.Invoke(this, new object[] { version });
-        public string AllText => string.Join("\n", Messages.Concat(Dialogs).SelectMany(m => m).Select(p => p.text));
-        public IEnumerable<ChatPart> AllParts => Messages.Concat(Dialogs).SelectMany(m => m);
+        public string AllText => string.Join("\n", Snapshot().SelectMany(m => m).Select(p => p.text));
+        public IEnumerable<ChatPart> AllParts => Snapshot().SelectMany(m => m);
+        /// <summary>A copy taken under the locks, so background follow-ups never modify what a test enumerates.</summary>
+        private List<ChatPart[]> Snapshot()
+        {
+            lock (Messages)
+                lock (Dialogs)
+                    return Messages.Concat(Dialogs).ToList();
+        }
     }
 
     private sealed class Session : ModSessionLifesycle
@@ -110,7 +123,11 @@ public class OptimizeCommandTests
     }
 
     [TearDown]
-    public void Restore() => MinecraftSocket.IsDevMode = devModeBefore;
+    public void Restore()
+    {
+        MinecraftSocket.IsDevMode = devModeBefore;
+        socket.SessionInfo.Guide?.Close(); // ends refine loops still waiting, so none outlives its test
+    }
 
     private Task Run(string args) => new OptimizeCommand().Execute(socket, $"\"{args}\"");
 
@@ -525,5 +542,127 @@ public class OptimizeCommandTests
         await socket.SessionInfo.Guide!.EnsureChoiceLoaded();
 
         GuideGate.IsActive(socket).Should().BeFalse();
+    }
+
+    private GuideSession Guide => socket.SessionInfo.Guide!;
+
+    private static RecommendationPlan PendingPlan() => new()
+    {
+        Checklist = new() { new Recommendation { Kind = "kat", Id = "kat:collect", Title = "Kat is done" } },
+        ProviderStatus = new() { new RecommendationProviderStatus { Provider = "active_task", State = GuideRefresher.PendingState } }
+    };
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (!condition() && DateTime.UtcNow < until)
+            await Task.Delay(5);
+        condition().Should().BeTrue();
+    }
+
+    private void SetupPlans(params Func<Task<RecommendationPlan>>[] answers)
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .Returns(() => answers[Math.Min(reads++, answers.Length - 1)]());
+    }
+
+    [Test]
+    public async Task APendingPlan_ShowsWhatIsReady_AndSendsTheRestWithoutARerun()
+    {
+        Guide.PlanRefineDelay = TimeSpan.FromMilliseconds(1);
+        var refined = new RecommendationPlan { ActiveTask = new Recommendation { Kind = "active_task", Id = "active_task:Mithril", Title = "Mine Mithril" } };
+        SetupPlans(() => Task.FromResult(PendingPlan()), () => Task.FromResult(refined));
+
+        await Run("");
+
+        var first = socket.DialogText(0);
+        first.Should().Contain("Kat is done").And.Contain(OptimizePlanView.CalculatingText);
+        await WaitFor(() => socket.DialogCount == 2);
+        socket.DialogText(1).Should().Contain("Mine Mithril");
+    }
+
+    [Test]
+    public async Task APlanThatStaysPending_EndsWithAHintInsteadOfWaitingForever()
+    {
+        Guide.PlanRefineDelay = TimeSpan.FromMilliseconds(1);
+        Guide.PlanRefineAttempts = 2;
+        SetupPlans(() => Task.FromResult(PendingPlan()));
+
+        await Run("");
+
+        await WaitFor(() => socket.AllText.Contains("still being calculated"));
+        socket.DialogCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ClosingTheSession_EndsAWaitingRefinement()
+    {
+        Guide.PlanRefineDelay = TimeSpan.FromMinutes(5);
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => { Interlocked.Increment(ref reads); return PendingPlan(); });
+
+        await Run("");
+        Guide.Close();
+        await Task.Delay(100);
+
+        reads.Should().Be(1, "the follow-up waits on the session's token and ends with it");
+        socket.AllText.Should().NotContain("still being calculated");
+    }
+
+    [Test]
+    public async Task TheCommandAnswersRightAway_WhileTheRefinedPlanHangs()
+    {
+        Guide.PlanRefineDelay = TimeSpan.FromMilliseconds(1);
+        var hanging = new TaskCompletionSource<RecommendationPlan>();
+        SetupPlans(() => Task.FromResult(PendingPlan()), () => hanging.Task);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        await Run("");
+
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
+        socket.AllText.Should().Contain("Kat is done");
+        hanging.SetResult(new RecommendationPlan());
+    }
+
+    [Test]
+    public void AFinishedPlan_HasNoCalculatingMarker()
+    {
+        var parts = OptimizePlanView.BuildPlan(DialogBuilder.New, new RecommendationPlan(), d => d.ToString("N0")).Build();
+
+        string.Concat(parts.Select(p => p.text)).Should().NotContain(OptimizePlanView.CalculatingText).And.Contain(GuideDisplayRenderer.IdleText);
+    }
+
+    private ModUserChannel.UserMessage FocusChanged(long revision) => new()
+    {
+        Kind = ModUserChannel.FocusChangedKind,
+        MinecraftUuid = "0123456789abcdef0123456789abcdef",
+        Revision = revision
+    };
+
+    [Test]
+    public async Task AFocusChangedPush_RefreshesTheActiveAdvisorRightAway()
+    {
+        socket.SessionInfo.McUuid = "01234567-89ab-cdef-0123-456789abcdef";
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Revision = 7, Status = "ok", Focus = new Recommendation { Kind = "forge", Id = "forge:collect", Title = "Claim the Forge" } });
+        await socket.SessionInfo.Guide!.SetChoice(GuideChoice.On);
+
+        ModUserMessageHandler.HandleUserMessage(socket, FocusChanged(7)).Should().BeTrue();
+        await socket.SessionInfo.Guide.Refresher.Idle;
+
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task AFocusChangedPush_ForASessionThatDidNotOptIn_CallsNothing()
+    {
+        socket.SessionInfo.McUuid = "0123456789abcdef0123456789abcdef";
+
+        ModUserMessageHandler.HandleUserMessage(socket, FocusChanged(7)).Should().BeTrue();
+        await socket.SessionInfo.Guide!.Refresher.Idle;
+
+        api.VerifyNoOtherCalls();
     }
 }

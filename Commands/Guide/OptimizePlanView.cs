@@ -23,9 +23,25 @@ public static class OptimizePlanView
             shown |= ActiveTaskSection(db, plan, formatPrice);
         shown |= Section(db, "Investments", plan.Investments, formatPrice);
         shown |= Section(db, "Scans", plan.Scans, formatPrice);
-        if (!shown)
+        var pending = GuideRefresher.IsPending(plan);
+        if (!shown && !pending)
             db.MsgLine(GuideDisplayRenderer.IdleText);
+        if (pending)
+            db.MsgLine(CalculatingText, null, "Your best active task and upgrades are still being calculated, they follow here in a few seconds");
         SuppressedSection(db, plan.Suppressed);
+        return db;
+    }
+
+    public const string CalculatingText = "§7Calculating more…";
+
+    /// <summary>The parts that needed the full task list, sent once the server finished them.</summary>
+    public static DialogBuilder BuildRefined(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice)
+    {
+        db.MsgLine("§6§lMore for you", null, "Calculated after your plan was shown");
+        var shown = plan.ActiveTask != null && ActiveTaskSection(db, plan, formatPrice);
+        shown |= Section(db, "Investments", plan.Investments, formatPrice);
+        if (!shown)
+            db.MsgLine("§7No active task or upgrade to add right now");
         return db;
     }
 

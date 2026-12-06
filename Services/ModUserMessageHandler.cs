@@ -18,8 +18,7 @@ public static class ModUserMessageHandler
             return false;
         try
         {
-            if (!string.IsNullOrEmpty(msg.MinecraftUuid)
-                && !string.Equals(msg.MinecraftUuid, socket.SessionInfo?.McUuid, StringComparison.OrdinalIgnoreCase))
+            if (!IsForThisAccount(msg.MinecraftUuid, socket.SessionInfo?.McUuid))
                 return true;
             switch (msg.Kind)
             {
@@ -32,6 +31,10 @@ public static class ModUserMessageHandler
                         break;
                     ForwardDisplay(socket, msg.Display);
                     break;
+                case ModUserChannel.FocusChangedKind:
+                    if (msg.Revision != null)
+                        GuideSession.OnFocusChanged(socket, msg.Revision.Value);
+                    break;
                 case ModUserChannel.ExpectKind:
                     if (!string.IsNullOrWhiteSpace(msg.Command))
                         socket.Send(Response.Create("expectCommand", new { command = msg.Command, ttl = msg.Ttl ?? 60 }));
@@ -43,6 +46,19 @@ public static class ModUserMessageHandler
             Console.WriteLine($"failed to handle user message {msg?.Kind}: {e}");
         }
         return true;
+    }
+
+    /// <summary>
+    /// No target, or the session's Minecraft account. Compared as uuids when both parse (SkyUserState sends 32 hex
+    /// digits, sessions may hold the dashed form), else as text.
+    /// </summary>
+    internal static bool IsForThisAccount(string target, string sessionUuid)
+    {
+        if (string.IsNullOrEmpty(target))
+            return true;
+        if (Guid.TryParse(target, out var targetId) && Guid.TryParse(sessionUuid, out var sessionId))
+            return targetId == sessionId;
+        return string.Equals(target, sessionUuid, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Slot 3 belongs to the <see cref="GuideSlot"/>, which decides between goals and advisor; other slots go straight to the mod.</summary>

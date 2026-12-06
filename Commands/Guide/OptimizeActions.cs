@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.ModCommands.Dialogs;
@@ -69,10 +70,64 @@ public class OptimizeActions
         _ => Say("§cUnknown option, see /cofl help op")
     };
 
+    /// <summary>
+    /// Shows what is ready right away (the server never waits for the task list) and, when parts are still being
+    /// calculated, sends them as soon as the server has them and refreshes the HUD. Completes when the first
+    /// answer is shown; the follow-up runs on its own task.
+    /// </summary>
     private async Task ShowPlan()
     {
         var plan = await service.GetPlan(Player);
         socket.Dialog(db => OptimizePlanView.BuildPlan(db, plan, socket.FormatPrice));
+        if (GuideRefresher.IsPending(plan))
+            _ = Task.Run(DeliverRefinedPlanSafely);
+    }
+
+    private async Task DeliverRefinedPlanSafely()
+    {
+        try
+        {
+            await DeliverRefinedPlan(guide.Refresher.Stopping);
+        }
+        catch (OperationCanceledException)
+        {
+            // the session closed
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "refined plan delivery failed for {player}", Player);
+        }
+    }
+
+    /// <summary>Reads the plan every <see cref="GuideSession.PlanRefineDelay"/> until it is complete, then sends the rest.</summary>
+    private async Task DeliverRefinedPlan(CancellationToken stopping)
+    {
+        for (var attempt = 0; attempt < guide.PlanRefineAttempts; attempt++)
+        {
+            await Task.Delay(guide.PlanRefineDelay, stopping);
+            if (socket.IsClosed)
+                return;
+            var plan = await ReadPlanQuietly();
+            if (plan == null || GuideRefresher.IsPending(plan))
+                continue;
+            socket.Dialog(db => OptimizePlanView.BuildRefined(db, plan, socket.FormatPrice));
+            await guide.Refresher.RefreshNow();
+            return;
+        }
+        await Say("§7The rest of your plan is still being calculated, run /cofl op again in a moment");
+    }
+
+    private async Task<RecommendationPlan> ReadPlanQuietly()
+    {
+        try
+        {
+            return await service.GetPlan(Player);
+        }
+        catch (Exception e)
+        {
+            logger.LogDebug(e, "refined plan read failed for {player}", Player);
+            return null;
+        }
     }
 
     private async Task Focus(OptimizeArguments args)
