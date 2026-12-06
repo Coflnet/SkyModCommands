@@ -32,6 +32,8 @@ public class OptimizeCommandTests
         private readonly Dictionary<Type, object> services = new();
         public readonly List<ChatPart[]> Dialogs = new();
         public readonly List<string> Executed = new();
+        public bool Closed;
+        public override bool IsClosed => Closed;
         public void AddService<T>(T service) where T : class => services[typeof(T)] = service;
         public override T GetService<T>() => services.TryGetValue(typeof(T), out var service) ? (T)service : Mock.Of<T>();
         public override void Dialog(Func<SocketDialogBuilder, DialogBuilder> creation)
@@ -91,12 +93,12 @@ public class OptimizeCommandTests
 
     private FakeChoiceStore choiceStore = null!;
 
-    private void InstallGuide(GuideChoice remembered = GuideChoice.Unset)
+    private void InstallGuide(GuideChoice remembered = GuideChoice.Unset, Func<DateTime>? clock = null)
     {
         choiceStore = new FakeChoiceStore { Remembered = remembered };
         var slot = new GuideSlot(socket, () => GuideGate.IsActive(socket));
         socket.SessionInfo.Guide = new GuideSession(slot,
-            new GuideRefresher(socket, slot, () => socket.GetService<RecommendationService>(), () => GuideGate.IsActive(socket)), choiceStore);
+            new GuideRefresher(socket, slot, () => socket.GetService<RecommendationService>(), () => GuideGate.IsActive(socket), clock), choiceStore);
     }
 
     [SetUp]
@@ -506,6 +508,250 @@ public class OptimizeCommandTests
         await Run("");
 
         socket.AllText.Should().Contain("Kat is done");
+    }
+
+    private static RecommendationPlan PlanOf(string title)
+        => new() { Checklist = new() { new Recommendation { Kind = "kat", Id = "kat:collect", Title = title } } };
+
+    private async Task WarmSessionWith(FocusSnapshot focus, RecommendationPlan plan)
+    {
+        InstallGuide(GuideChoice.On);
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(focus);
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+        socket.SessionInfo.Guide!.PlanFirstAnswerDelay = TimeSpan.FromMilliseconds(50);
+        GuideSession.NotifyActivity(socket, new ChatBatchCommand());
+        await socket.SessionInfo.Guide.EnsureChoiceLoaded();
+        await socket.SessionInfo.Guide.Refresher.Idle;
+    }
+
+    private static async Task WaitForDialog(CommandSocket target, string text)
+    {
+        for (var i = 0; i < 300 && !target.AllText.Contains(text); i++)
+            await Task.Delay(10);
+        target.AllText.Should().Contain(text);
+    }
+
+    [Test]
+    public async Task ASlowPlanReadIsAnsweredFromTheLastKnownPlanAndFollowedByTheFullView()
+    {
+        await WarmSessionWith(new FocusSnapshot { Revision = 1, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:collect", Title = "Old plan entry" } },
+            PlanOf("Old plan entry"));
+        var slowPlan = new TaskCompletionSource<RecommendationPlan>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).Returns(slowPlan.Task);
+
+        await Run("");
+
+        socket.AllText.Should().Contain("Old plan entry").And.Contain(OptimizePlanView.RefreshingText);
+        slowPlan.SetResult(PlanOf("Fresh plan entry"));
+        await WaitForDialog(socket, "Fresh plan entry");
+    }
+
+    private static readonly FocusSnapshot OldFocus = new() { Revision = 1, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:collect", Title = "Old plan entry" } };
+
+    private int ViewCount() => socket.AllText.Split("What to do next").Length - 1;
+
+    private async Task<TaskCompletionSource<RecommendationPlan>> SlowPlanAfterWarmup(RecommendationPlan known)
+    {
+        await WarmSessionWith(OldFocus, known);
+        var slow = new TaskCompletionSource<RecommendationPlan>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).Returns(slow.Task);
+        return slow;
+    }
+
+    [Test]
+    public async Task AFollowUpIdenticalToTheFallbackIsNotSentAgain()
+    {
+        var slow = await SlowPlanAfterWarmup(PlanOf("Old plan entry"));
+
+        await Run("");
+        slow.SetResult(PlanOf("Old plan entry"));
+        await Task.Delay(300);
+
+        ViewCount().Should().Be(1);
+    }
+
+    [Test]
+    public async Task AFollowUpThatDiffersFromTheFallbackIsSent()
+    {
+        var slow = await SlowPlanAfterWarmup(PlanOf("Old plan entry"));
+
+        await Run("");
+        slow.SetResult(PlanOf("Fresh plan entry"));
+        await WaitForDialog(socket, "Fresh plan entry");
+
+        ViewCount().Should().Be(2);
+    }
+
+    [Test]
+    public async Task ANullPlanWithinTheDelayIsAnAnswerWithoutFallbackOrFollowUp()
+    {
+        await WarmSessionWith(OldFocus, PlanOf("Old plan entry"));
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync((RecommendationPlan?)null);
+
+        await Run("");
+        await Task.Delay(300);
+
+        ViewCount().Should().Be(1);
+        socket.AllText.Should().NotContain(OptimizePlanView.RefreshingText).And.NotContain("Old plan entry");
+    }
+
+    [Test]
+    public async Task ALateReadFailureTellsTheUserWhileTheKnownPlanStaysShown()
+    {
+        var slow = await SlowPlanAfterWarmup(PlanOf("Old plan entry"));
+
+        await Run("");
+        slow.SetException(new InvalidOperationException("down"));
+        await WaitForDialogOrMessage("Could not refresh your plan");
+
+        socket.AllText.Should().Contain("Old plan entry").And.Contain(OptimizePlanView.RefreshingText);
+    }
+
+    [Test]
+    public async Task AReadThatFailsWithinTheDelayShowsTheKnownPlanInsteadOfTheError()
+    {
+        await WarmSessionWith(OldFocus, PlanOf("Old plan entry"));
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("down"));
+
+        Func<Task> run = () => Run("");
+
+        await run.Should().NotThrowAsync();
+        socket.AllText.Should().Contain("Old plan entry").And.Contain(OptimizePlanView.RefreshingText);
+        socket.AllText.Should().NotContain("not available");
+    }
+
+    [Test]
+    public async Task NothingIsSentWhenTheSocketClosedDuringTheLateRead()
+    {
+        var slow = await SlowPlanAfterWarmup(PlanOf("Old plan entry"));
+        await Run("");
+
+        socket.Closed = true;
+        slow.SetResult(PlanOf("Fresh plan entry"));
+        await Task.Delay(300);
+
+        socket.AllText.Should().NotContain("Fresh plan entry");
+    }
+
+    [Test]
+    public async Task NoFailureMessageIsSentWhenTheSocketClosedDuringTheLateRead()
+    {
+        var slow = await SlowPlanAfterWarmup(PlanOf("Old plan entry"));
+        await Run("");
+
+        socket.Closed = true;
+        slow.SetException(new InvalidOperationException("down"));
+        await Task.Delay(300);
+
+        socket.AllText.Should().NotContain("Could not refresh");
+    }
+
+    [Test]
+    public async Task APlanOlderThanTenMinutesIsNotShownAsTheAnswerOfASlowRead()
+    {
+        var offset = TimeSpan.Zero;
+        InstallGuide(GuideChoice.On, () => DateTime.UtcNow + offset);
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Revision = 1, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:collect", Title = "Focus entry" } });
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(PlanOf("Stale plan entry"));
+        socket.SessionInfo.Guide!.PlanFirstAnswerDelay = TimeSpan.FromMilliseconds(50);
+        GuideSession.NotifyActivity(socket, new ChatBatchCommand());
+        await socket.SessionInfo.Guide.EnsureChoiceLoaded();
+        await socket.SessionInfo.Guide.Refresher.Idle;
+        offset = TimeSpan.FromMinutes(11);
+        var slow = new TaskCompletionSource<RecommendationPlan>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).Returns(slow.Task);
+
+        await Run("");
+
+        socket.AllText.Should().Contain("Focus entry").And.NotContain("Stale plan entry");
+        slow.SetResult(PlanOf("Fresh plan entry"));
+        await WaitForDialog(socket, "Fresh plan entry");
+    }
+
+    [Test]
+    public async Task APlanReadByTheCommandBecomesTheKnownPlan()
+    {
+        await WarmSessionWith(OldFocus, PlanOf("Old plan entry"));
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(PlanOf("Fast entry"));
+        await Run("");
+        var slow = new TaskCompletionSource<RecommendationPlan>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).Returns(slow.Task);
+
+        await Run("");
+
+        socket.AllText.Split(OptimizePlanView.RefreshingText).Length.Should().Be(2);
+        socket.DialogText(socket.DialogCount - 1).Should().Contain("Fast entry");
+        slow.SetResult(PlanOf("Fast entry"));
+    }
+
+    [Test]
+    public void DefaultOffEntriesOfferEnableInsteadOfUndo()
+    {
+        var plan = new RecommendationPlan
+        {
+            Suppressed = new() { new SuppressedRecommendation { Kind = "risky_picks", ItemId = "", Title = "Low-margin or volatile picks", Reason = "default_off" } }
+        };
+
+        var parts = OptimizePlanView.BuildPlan(DialogBuilder.New, plan, socket.FormatPrice).Build();
+
+        parts.Should().Contain(p => p.text.Contains("[Enable]") && p.hover.Contains("Turn this on") && p.onClick.ToString() == "/cofl op enable risky_picks");
+        parts.Should().NotContain(p => p.text.Contains("[Undo]"));
+    }
+
+    [Test]
+    public async Task EnablingADefaultOffKindSaysNowSuggesting()
+    {
+        await WarmSessionWith(OldFocus, new RecommendationPlan
+        {
+            Suppressed = new() { new SuppressedRecommendation { Kind = "risky_picks", ItemId = "", Title = "Risky", Reason = "default_off" } }
+        });
+        api.Setup(a => a.RecommendationPlayerPlayerIdPreferencesKindPutAsync(Player, "risky_picks", It.IsAny<RecommendationPreferenceUpdate>(), 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RecommendationPreferences());
+
+        await Run("enable risky_picks");
+
+        socket.AllText.Should().Contain("Now suggesting").And.NotContain("again");
+    }
+
+    private async Task WaitForDialogOrMessage(string text)
+    {
+        for (var i = 0; i < 300 && !socket.AllText.Contains(text); i++)
+            await Task.Delay(10);
+        socket.AllText.Should().Contain(text);
+    }
+
+    [Test]
+    public async Task ASlowPlanReadFallsBackToTheLastFocusWhenNoPlanIsKnown()
+    {
+        InstallGuide(GuideChoice.On);
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Revision = 1, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:collect", Title = "Focus entry" } });
+        var slowPlan = new TaskCompletionSource<RecommendationPlan>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).Returns(slowPlan.Task);
+        socket.SessionInfo.Guide!.PlanFirstAnswerDelay = TimeSpan.FromMilliseconds(50);
+        GuideSession.NotifyActivity(socket, new ChatBatchCommand());
+        await socket.SessionInfo.Guide.EnsureChoiceLoaded();
+        for (var i = 0; i < 300 && socket.SessionInfo.Guide.Refresher.LastFocus == null; i++)
+            await Task.Delay(10);
+
+        await Run("");
+
+        socket.AllText.Should().Contain("Focus entry").And.Contain(OptimizePlanView.RefreshingText);
+        slowPlan.SetResult(PlanOf("Fresh plan entry"));
+        await WaitForDialog(socket, "Fresh plan entry");
+    }
+
+    [Test]
+    public async Task AFastPlanReadIsShownWithoutTheRefreshingMarker()
+    {
+        await WarmSessionWith(new FocusSnapshot { Revision = 1, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:collect", Title = "Old" } },
+            PlanOf("Old"));
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(PlanOf("Fast entry"));
+
+        await Run("");
+
+        socket.AllText.Should().Contain("Fast entry").And.NotContain(OptimizePlanView.RefreshingText);
     }
 
     [Test]

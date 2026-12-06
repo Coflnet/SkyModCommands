@@ -30,6 +30,7 @@ public class GuideRefresher
     private readonly ILogger logger;
     private readonly SemaphoreSlim running = new(1, 1);
     private DateTime lastStartedAt;
+    // lastPlanAt, nextEventAt and refinements are read and written by the refresh runs, the plan continuation and the ping: only under sync
     private DateTime lastPlanAt;
     private DateTime? nextEventAt;
     private long? lastRevision;
@@ -37,6 +38,7 @@ public class GuideRefresher
     private readonly object sync = new();
     private bool followUp;
     private int refinements;
+    private Task planRead = Task.CompletedTask;
     private readonly CancellationTokenSource stopping = new();
 
     public GuideRefresher(IMinecraftSocket socket, GuideSlot slot, Func<RecommendationService> service,
@@ -124,19 +126,53 @@ public class GuideRefresher
             TryStart();
     }
 
+    private sealed record PlanRead(RecommendationPlan Plan, DateTime At);
+    private volatile PlanRead lastPlanRead;
+
+    /// <summary>The newest plan read, kept so <c>/cofl op</c> can answer from it while a fresh read is slow.</summary>
+    public RecommendationPlan LastPlan => lastPlanRead?.Plan;
+
+    /// <summary>Remembers a successfully read plan (also the ones <c>/cofl op</c> read itself).</summary>
+    public void RememberPlan(RecommendationPlan plan) => lastPlanRead = new PlanRead(plan, clock());
+
+    /// <summary>The newest plan, null when none was read within <paramref name="maxAge"/>.</summary>
+    public RecommendationPlan PlanNoOlderThan(TimeSpan maxAge)
+    {
+        var read = lastPlanRead;
+        return read != null && clock() - read.At <= maxAge ? read.Plan : null;
+    }
+
+    /// <summary>The focus snapshot shown last.</summary>
+    public FocusSnapshot LastFocus { get; private set; }
+
     /// <summary>Called on the ping: a due plan event or a missing display triggers a refresh. Never blocks.</summary>
     public bool Tick()
     {
-        var due = nextEventAt != null && nextEventAt <= clock();
-        if (!due && slot.HasAdvisor)
+        if (!TryTakeNextEvent(out var previous))
             return false;
-        // cleared before the run starts, so an event the run learns is not overwritten
-        var previous = nextEventAt;
-        nextEventAt = null;
         if (OnActivity())
             return true;
-        nextEventAt ??= previous;
+        lock (sync)
+            nextEventAt ??= previous;
         return false;
+    }
+
+    /// <summary>
+    /// Whether the ping should refresh: the plan event is due or the display is missing. The event is cleared before the
+    /// run starts, so an event the run learns is not overwritten.
+    /// </summary>
+    private bool TryTakeNextEvent(out DateTime? previous)
+    {
+        var hasAdvisor = slot.HasAdvisor;
+        lock (sync)
+        {
+            previous = nextEventAt;
+            var due = nextEventAt != null && nextEventAt <= clock();
+            if (!due && hasAdvisor)
+                return false;
+            nextEventAt = null;
+            return true;
+        }
     }
 
     /// <summary>Refreshes right away (after a change), waiting for a running refresh; skipped when it does not finish in time.</summary>
@@ -157,6 +193,7 @@ public class GuideRefresher
 
     private async Task RunAndRelease()
     {
+        Task ownPlanRead;
         try
         {
             await Refresh(null);
@@ -165,9 +202,16 @@ public class GuideRefresher
         {
             LogFailure(e, "refresh", FocusBackoff);
         }
-        finally { running.Release(); }
+        finally
+        {
+            // taken before the release: the next run replaces the field
+            ownPlanRead = planRead;
+            running.Release();
+        }
         StartFollowUp();
         TestProbe?.Invoke("followup-checked");
+        // the plan read outlives the lock (a focus push must not wait behind it) but still ends this run's Idle
+        await ownPlanRead;
     }
 
     private async Task Refresh(FocusSnapshot known)
@@ -175,17 +219,11 @@ public class GuideRefresher
         await slot.EnsureSourceLoaded();
         var player = socket.SessionInfo.McName;
         // the plan only learns the next event, so it runs next to the focus and never delays the display
-        var plan = LearnNextEvent(player);
-        try
-        {
-            var snapshot = known ?? await GetFocus(player);
-            Apply(snapshot);
-        }
-        finally
-        {
-            // keeps the single flight: the next refresh starts after this plan read ended
-            await plan;
-        }
+        // The lock is released once the focus is applied, a slow plan read must not queue a focus push behind it.
+        // The plan never touches the display, so it cannot overwrite a newer focus.
+        planRead = LearnNextEvent(player);
+        var snapshot = known ?? await GetFocus(player);
+        Apply(snapshot);
     }
 
     private async Task<FocusSnapshot> GetFocus(string player)
@@ -211,6 +249,7 @@ public class GuideRefresher
         var hash = GuideDisplayRenderer.Hash(dto);
         if (snapshot.Revision == lastRevision && hash == lastHash)
             return;
+        LastFocus = snapshot;
         lastRevision = snapshot.Revision;
         lastHash = hash;
         slot.SetAdvisor(dto, GuideDisplayRenderer.Summary(snapshot, socket.FormatPrice));
@@ -218,13 +257,14 @@ public class GuideRefresher
 
     private async Task LearnNextEvent(string player)
     {
-        if (clock() - lastPlanAt < PlanInterval || PlanBackoff.IsWaiting(clock()))
+        if (!TryClaimPlanRead())
             return;
-        lastPlanAt = clock();
         try
         {
             var plan = await service().GetPlan(player);
-            nextEventAt = plan.NextEventAt;
+            lock (sync)
+                nextEventAt = plan.NextEventAt;
+            RememberPlan(plan);
             PlanBackoff.Succeeded();
             FollowRefinement(plan);
         }
@@ -235,6 +275,17 @@ public class GuideRefresher
         }
     }
 
+    private bool TryClaimPlanRead()
+    {
+        lock (sync)
+        {
+            if (clock() - lastPlanAt < PlanInterval || PlanBackoff.IsWaiting(clock()))
+                return false;
+            lastPlanAt = clock();
+            return true;
+        }
+    }
+
     /// <summary>
     /// A plan whose task list is still being computed (requests never wait for it) is read again after
     /// <see cref="RefineDelay"/>, at most <see cref="MaxRefinements"/> times in a row, so the "Next task" line follows
@@ -242,15 +293,25 @@ public class GuideRefresher
     /// </summary>
     private void FollowRefinement(RecommendationPlan plan)
     {
-        if (!IsPending(plan))
-        {
-            refinements = 0;
+        if (!TryScheduleRefinement(plan))
             return;
-        }
-        if (refinements++ >= MaxRefinements)
-            return;
-        lastPlanAt = default;
         _ = RefineLater();
+    }
+
+    private bool TryScheduleRefinement(RecommendationPlan plan)
+    {
+        lock (sync)
+        {
+            if (!IsPending(plan))
+            {
+                refinements = 0;
+                return false;
+            }
+            if (refinements++ >= MaxRefinements)
+                return false;
+            lastPlanAt = default;
+            return true;
+        }
     }
 
     private async Task RefineLater()

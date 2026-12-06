@@ -16,6 +16,8 @@ namespace Coflnet.Sky.Commands.MC;
 public class OptimizeActions
 {
     public const int MaxCandidates = 5;
+    /// <summary>Older plans are not shown as the answer of a slow read, they would be misleading.</summary>
+    internal static readonly TimeSpan MaxKnownPlanAge = TimeSpan.FromMinutes(10);
     private const string GoalCommandPrefix = "/cofl goal ";
     private readonly IMinecraftSocket socket;
     private readonly RecommendationService service;
@@ -78,15 +80,92 @@ public class OptimizeActions
 
     /// <summary>
     /// Shows what is ready right away (the server never waits for the task list) and, when parts are still being
-    /// calculated, sends them as soon as the server has them and refreshes the HUD. Completes when the first
-    /// answer is shown; the follow-up runs on its own task.
+    /// calculated, sends them as soon as the server has them and refreshes the HUD. A plan read slower than
+    /// <see cref="GuideSession.PlanFirstAnswerDelay"/> is answered from the last known plan (or focus) marked as
+    /// refreshing, and the full view follows when the read ends. Completes when the first answer is shown; the
+    /// follow-up runs on its own task.
     /// </summary>
     private async Task ShowPlan()
     {
-        var plan = await service.GetPlan(Player);
-        socket.Dialog(db => OptimizePlanView.BuildPlan(db, plan, socket.FormatPrice));
+        var read = service.GetPlan(Player);
+        var known = KnownPlan();
+        var (completed, plan) = await WaitForPlan(read, known != null);
+        if (completed)
+        {
+            ShowPlanView(plan, false);
+            return;
+        }
+        var fallbackView = ViewText(known);
+        ShowPlanView(known, true);
+        _ = Task.Run(() => DeliverLatePlanSafely(read, fallbackView));
+    }
+
+    /// <summary>
+    /// Whether the read finished successfully in time (its plan may be null). A read that is slow or already failed
+    /// is not completed when something is known to show instead; without a fallback the read is awaited as it is.
+    /// </summary>
+    private async Task<(bool Completed, RecommendationPlan Plan)> WaitForPlan(Task<RecommendationPlan> read, bool hasFallback)
+    {
+        if (!hasFallback)
+            return (true, await read);
+        await Task.WhenAny(read, Task.Delay(guide.PlanFirstAnswerDelay));
+        return read.IsCompletedSuccessfully ? (true, read.Result) : (false, null);
+    }
+
+    private void ShowPlanView(RecommendationPlan plan, bool refreshing)
+    {
+        socket.Dialog(db => OptimizePlanView.BuildPlan(db, plan, socket.FormatPrice, refreshing));
+        if (!refreshing)
+            AfterFullView(plan);
+    }
+
+    /// <summary>A plan that was read successfully becomes the known plan; a pending one is followed up.</summary>
+    private void AfterFullView(RecommendationPlan plan)
+    {
+        if (plan != null)
+            guide.Refresher?.RememberPlan(plan);
         if (GuideRefresher.IsPending(plan))
             _ = Task.Run(DeliverRefinedPlanSafely);
+    }
+
+    /// <summary>The rendered plan without the refreshing marker, to tell whether a follow-up adds anything.</summary>
+    private string ViewText(RecommendationPlan plan)
+    {
+        var parts = OptimizePlanView.BuildPlan(DialogBuilder.New, plan, socket.FormatPrice, false).Build();
+        return string.Join("\n", parts.Select(p => $"{p.text}|{p.onClick}|{p.hover}"));
+    }
+
+    /// <summary>The newest plan read within <see cref="MaxKnownPlanAge"/>, else the focus it shows as a one entry plan, else nothing.</summary>
+    private RecommendationPlan KnownPlan()
+    {
+        var refresher = guide.Refresher;
+        var recent = refresher?.PlanNoOlderThan(MaxKnownPlanAge);
+        if (recent != null)
+            return recent;
+        var focus = refresher?.LastFocus?.Focus;
+        return focus == null ? null : new RecommendationPlan { Checklist = new List<Recommendation> { focus } };
+    }
+
+    private bool SessionEnded => socket.IsClosed || guide.Refresher.Stopping.IsCancellationRequested;
+
+    private async Task DeliverLatePlanSafely(Task<RecommendationPlan> read, string fallbackView)
+    {
+        try
+        {
+            var plan = await read;
+            if (SessionEnded)
+                return;
+            if (ViewText(plan) == fallbackView)
+                AfterFullView(plan);
+            else
+                ShowPlanView(plan, false);
+        }
+        catch (Exception e)
+        {
+            logger.LogDebug(e, "late plan read failed for {player}", Player);
+            if (!SessionEnded)
+                await Say("§7Could not refresh your plan, run /cofl op again in a moment");
+        }
     }
 
     private async Task DeliverRefinedPlanSafely()
@@ -127,7 +206,10 @@ public class OptimizeActions
     {
         try
         {
-            return await service.GetPlan(Player);
+            var plan = await service.GetPlan(Player);
+            if (plan != null)
+                guide.Refresher?.RememberPlan(plan);
+            return plan;
         }
         catch (Exception e)
         {
@@ -182,9 +264,14 @@ public class OptimizeActions
         if (!CanChange() || !HasKind(args))
             return;
         await service.Enable(Player, args.Kind);
-        await Say($"§7Suggesting §f{await KindName(args.Kind)}§7 again");
+        var name = await KindName(args.Kind);
+        await Say(WasDefaultOff(args.Kind) ? $"§7Now suggesting §f{name}" : $"§7Suggesting §f{name}§7 again");
         await Redraw();
     }
+
+    /// <summary>Whether the last plan listed the kind as off by default, so enabling it is new rather than "again".</summary>
+    private bool WasDefaultOff(string kind)
+        => guide.Refresher?.LastPlan?.Suppressed?.Any(s => s.Kind == kind && s.Reason == OptimizePlanView.DefaultOffReason) == true;
 
     private async Task Undo(OptimizeArguments args)
     {

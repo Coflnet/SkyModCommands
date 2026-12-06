@@ -13,8 +13,11 @@ public static class OptimizePlanView
 {
     public const int MaxLinesPerSection = 10;
     public const string Command = "/cofl op";
+    /// <summary>Suppression reason of kinds that are off unless the user turns them on.</summary>
+    public const string DefaultOffReason = "default_off";
 
-    public static DialogBuilder BuildPlan(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice)
+    public static DialogBuilder BuildPlan(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice,
+        bool refreshing = false)
     {
         plan ??= new RecommendationPlan();
         db.MsgLine("§6§lWhat to do next", null, "Click an entry to focus on it");
@@ -28,10 +31,13 @@ public static class OptimizePlanView
             db.MsgLine(GuideDisplayRenderer.IdleText);
         if (pending)
             db.MsgLine(CalculatingText, null, "Your best active task and upgrades are still being calculated, they follow here in a few seconds");
+        if (refreshing)
+            db.MsgLine(RefreshingText);
         SuppressedSection(db, plan.Suppressed);
         return db;
     }
 
+    public const string RefreshingText = "§7(refreshing…)";
     public const string CalculatingText = "§7Calculating more…";
 
     /// <summary>The parts that needed the full task list, sent once the server finished them.</summary>
@@ -115,7 +121,9 @@ public static class OptimizePlanView
         var suffix = until == null ? "" : $" until {until:MMM d HH:mm} UTC";
         var safe = GuideDisplayRenderer.IsSafeId(kind) && (string.IsNullOrEmpty(itemId) || GuideDisplayRenderer.IsSafeId(itemId));
         db.Msg($"§8- §7{title} §8({(reason ?? "hidden").Replace('_', ' ')}{suffix}) ");
-        if (safe)
+        if (safe && reason == DefaultOffReason)
+            db.MsgLine("§a[Enable]", UndoCommand(kind, itemId), "Turn this on");
+        else if (safe)
             db.MsgLine("§a[Undo]", UndoCommand(kind, itemId), "Show this again");
         else
             db.LineBreak();

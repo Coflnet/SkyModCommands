@@ -68,6 +68,37 @@ public class GuideRefresherTests
     }
 
     [Test]
+    public async Task APlanOlderThanTheMaxAgeIsNotKnown()
+    {
+        await Activity();
+        var plan = refresher.LastPlan;
+        plan.Should().NotBeNull();
+        refresher.PlanNoOlderThan(TimeSpan.FromMinutes(10)).Should().BeSameAs(plan);
+
+        now += TimeSpan.FromMinutes(11);
+
+        refresher.PlanNoOlderThan(TimeSpan.FromMinutes(10)).Should().BeNull();
+        refresher.LastPlan.Should().BeSameAs(plan);
+    }
+
+    [Test]
+    public void ARememberedPlanRestartsTheAge()
+    {
+        refresher.RememberPlan(new RecommendationPlan());
+        now += TimeSpan.FromMinutes(11);
+
+        refresher.RememberPlan(new RecommendationPlan());
+
+        refresher.PlanNoOlderThan(TimeSpan.FromMinutes(10)).Should().NotBeNull();
+    }
+
+    [Test]
+    public void WritesGetALongerTimeoutThanReads()
+    {
+        RecommendationService.WriteTimeout.Should().BeGreaterThan(RecommendationService.ReadTimeout);
+    }
+
+    [Test]
     public async Task ActivityIsDebouncedToOncePerFortyFiveSeconds()
     {
         await Activity();
@@ -467,20 +498,49 @@ public class GuideRefresherTests
     }
 
     [Test]
-    public async Task ASlowPlanDoesNotOverwriteTheFocus()
+    public async Task AFocusPushIsAppliedWhileThePlanReadIsStillInFlight()
     {
         var planGate = new TaskCompletionSource<RecommendationPlan>();
         api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).Returns(planGate.Task);
         refresher.OnActivity();
         await WaitUntil(() => sent.Count == 1);
         snapshot = new FocusSnapshot { Revision = 2, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:x", Title = "Forge is done", Steps = new List<GuideStep>() } };
-        refresher.OnPush(2).Should().BeFalse("a refresh is running, the push waits as a follow-up");
 
-        planGate.SetResult(new RecommendationPlan());
-        await refresher.Idle;
+        refresher.OnPush(2); // started right away, or a follow-up when it races the release
         await WaitUntil(() => sent.Count == 2);
 
+        planGate.Task.IsCompleted.Should().BeFalse("the push did not wait for the plan read");
         sent.Last().data.Should().Contain("Forge is done");
+        planGate.SetResult(new RecommendationPlan());
+        await Quiet();
+        sent.Should().HaveCount(2);
+        sent.Last().data.Should().Contain("Forge is done", "the plan result never overwrites the newer focus");
+    }
+
+    [Test]
+    public async Task ThePlanReadsOnlyOncePerIntervalEvenWhenPushesRefreshTheFocus()
+    {
+        var planGate = new TaskCompletionSource<RecommendationPlan>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).Returns(planGate.Task);
+        refresher.OnActivity();
+        await WaitUntil(() => sent.Count == 1);
+        snapshot = new FocusSnapshot { Revision = 2, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:x", Title = "Forge is done", Steps = new List<GuideStep>() } };
+        refresher.OnPush(2); // started right away, or a follow-up when it races the release
+        await WaitUntil(() => sent.Count == 2);
+
+        planGate.SetResult(new RecommendationPlan());
+        await Quiet();
+
+        api.Verify(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task TheLastPlanAndFocusAreKeptForQuickAnswers()
+    {
+        await Activity();
+
+        refresher.LastFocus.Should().BeSameAs(snapshot);
+        refresher.LastPlan.Should().NotBeNull();
     }
 
     [Test]

@@ -954,6 +954,7 @@ namespace Coflnet.Sky.Commands.MC
             await SubToUserCommands(userId);
             if (AbortSubToSettings())
                 return;
+            _ = GuideSession.WarmOnConnect(socket);
             Activity.Current.Log("subbed to events");
             await ApplyFlipSettings(FlipSettings.Value, ConSpan);
             Registerkeybinds(FlipSettings.Value, true);

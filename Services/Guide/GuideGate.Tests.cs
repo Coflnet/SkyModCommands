@@ -127,6 +127,75 @@ public class GuideGateTests
         api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<System.Threading.CancellationToken>()), Times.Once);
     }
 
+    private (GuideSession session, GuideRefresher refresher, Mock<IRecommendationApi> api) WarmSession()
+    {
+        var api = new Mock<IRecommendationApi>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<System.Threading.CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Revision = 1, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "k", Title = "t", Steps = new List<GuideStep>() } });
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<System.Threading.CancellationToken>())).ReturnsAsync(new RecommendationPlan());
+        var service = new RecommendationService(api.Object, NullLogger<RecommendationService>.Instance);
+        var socket = Socket("2.0.0", false);
+        socket.Setup(s => s.FormatPrice(It.IsAny<double>())).Returns<double>(p => p.ToString("N0"));
+        GuideSession session = null;
+        var slot = new GuideSlot(socket.Object, () => session.Choice == GuideChoice.On);
+        var refresher = new GuideRefresher(socket.Object, slot, () => service, () => session.Choice == GuideChoice.On);
+        session = new GuideSession(slot, refresher, new FixedChoiceStore());
+        return (session, refresher, api);
+    }
+
+    [Test]
+    public async Task WarmingOnConnectRefreshesOnceTheChoiceLoadedWithoutActivity()
+    {
+        var (session, refresher, api) = WarmSession();
+
+        await session.Warm();
+        await refresher.Idle;
+
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<System.Threading.CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ActivityArrivingWithTheWarmupDoesNotRefreshTwice()
+    {
+        var (session, refresher, api) = WarmSession();
+
+        var warm = session.Warm();
+        refresher.OnActivity();
+        await warm;
+        refresher.OnActivity();
+        await refresher.Idle;
+
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<System.Threading.CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task AFailureWhileApplyingTheLoadedChoiceDoesNotFaultTheLoad()
+    {
+        var (session, refresher, _) = WarmSession();
+        var socket = Socket("2.0.0", false);
+        socket.Setup(s => s.FormatPrice(It.IsAny<double>())).Returns<double>(p => p.ToString("N0"));
+        socket.Setup(s => s.Send(It.IsAny<Response>())).Throws(new InvalidOperationException("socket closed"));
+        var enabled = false;
+        var slot = new GuideSlot(socket.Object, () => enabled);
+        slot.SetAdvisor(GuideDisplayRenderer.Render(new FocusSnapshot { Revision = 1, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "k", Title = "t", Steps = new List<GuideStep>() } }, p => p.ToString("N0")), "t");
+        enabled = true;
+        var failing = new GuideSession(slot, refresher, new FixedChoiceStore());
+
+        Func<Task> load = () => failing.EnsureChoiceLoaded();
+
+        await load.Should().NotThrowAsync();
+    }
+
+    [Test]
+    public async Task WarmingASessionThatIsNotEligibleCreatesNothing()
+    {
+        var socket = Socket("2.0.0", false).Object;
+
+        await GuideSession.WarmOnConnect(socket);
+
+        socket.SessionInfo.Guide.Should().BeNull();
+    }
+
     [Test]
     public async Task AChoiceReadDuringAnOutageBacksOffExponentially()
     {

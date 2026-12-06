@@ -16,9 +16,9 @@ namespace Coflnet.Sky.ModCommands.Services;
 /// </summary>
 public class RecommendationService
 {
-    /// <summary>The server needs up to ~8 s for a focus read in the worst case.</summary>
-    internal static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(9);
-    internal static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(5);
+    /// <summary>SkyUserState never waits for the plan build, reads answer from its caches; this only bounds a hung pod. Writes (pin, preferences) get longer so a slow pod does not report "unavailable" for a stored change.</summary>
+    internal static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(4);
+    internal static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan KindsMaxAge = TimeSpan.FromHours(1);
     public const int MaxSnoozeMinutes = 90 * 24 * 60;
     public const string UnavailableSlug = "recommendation_unavailable";
@@ -45,10 +45,10 @@ public class RecommendationService
 
     public Task<FocusSnapshot> Pin(string player, string kind, string itemId)
         => Call(t => api.RecommendationPlayerPlayerIdFocusPutAsync(player, new FocusPin(kind, NullIfEmpty(itemId)), 0, t),
-            ReadTimeout, "pin", player, default);
+            WriteTimeout, "pin", player, default);
 
     public Task<FocusSnapshot> Unpin(string player)
-        => Call(t => api.RecommendationPlayerPlayerIdFocusDeleteAsync(player, 0, t), ReadTimeout, "unpin", player, default);
+        => Call(t => api.RecommendationPlayerPlayerIdFocusDeleteAsync(player, 0, t), WriteTimeout, "unpin", player, default);
 
     public Task<RecommendationPreferences> GetPreferences(string player)
         => Call(t => api.RecommendationPlayerPlayerIdPreferencesGetAsync(player, 0, t), WriteTimeout, "preferences", player, default);

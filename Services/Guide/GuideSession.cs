@@ -23,6 +23,8 @@ public class GuideSession
     private readonly Func<DateTime> clock;
     private readonly object sync = new();
     private Task loading;
+    /// <summary>How long <c>/cofl op</c> waits for the plan before it answers from what the session already knows.</summary>
+    internal TimeSpan PlanFirstAnswerDelay { get; set; } = TimeSpan.FromMilliseconds(700);
     /// <summary>Wait between reads of a plan the server is still refining after <c>/cofl op</c> showed it.</summary>
     internal TimeSpan PlanRefineDelay { get; set; } = TimeSpan.FromSeconds(3);
     /// <summary>Reads before the user is told to ask again (about 15 s with the default delay).</summary>
@@ -63,6 +65,26 @@ public class GuideSession
         _ = guide.EnsureChoiceLoaded();
         if (GuideGate.IsActive(socket))
             guide.Refresher.OnActivity();
+    }
+
+    /// <summary>
+    /// The session connected and its account is known: loads the opt-in choice and, when the advisor is active, starts the
+    /// first refresh right away instead of waiting for the first activity. Debounce and single flight make an activity
+    /// arriving meanwhile a no-op. Sessions that are not eligible create nothing.
+    /// </summary>
+    public static Task WarmOnConnect(IMinecraftSocket socket)
+    {
+        // not eligible yet while the account verification is still running is fine: the first activity takes over then
+        if (!GuideGate.IsEligible(socket))
+            return Task.CompletedTask;
+        return For(socket).Warm();
+    }
+
+    /// <summary>Loads the choice (which refreshes once it is loaded and active) and refreshes when it was loaded already.</summary>
+    internal async Task Warm()
+    {
+        await EnsureChoiceLoaded();
+        Refresher?.OnActivity();
     }
 
     /// <summary>
@@ -127,9 +149,21 @@ public class GuideSession
             logger.LogWarning(e, "could not load the advisor opt-in, keeping the advisor off");
             return;
         }
-        await ApplyChoice();
+        await ApplyChoiceSafely();
         // the activity that triggered the load was dropped while the choice was unknown
         Refresher?.OnActivity();
+    }
+
+    private async Task ApplyChoiceSafely()
+    {
+        try
+        {
+            await ApplyChoice();
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "could not apply the loaded advisor opt-in");
+        }
     }
 
     /// <summary>The user opts in or out: remembered for the session and saved, and the slot follows right away.</summary>
