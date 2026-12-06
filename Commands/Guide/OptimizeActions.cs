@@ -324,6 +324,8 @@ public class OptimizeActions
     {
         var target = $"{args.Kind} {args.ItemId}".TrimEnd();
         db.MsgLine($"§6{found?.Title ?? args.ItemId}");
+        foreach (var line in GuideDisplayRenderer.PassiveDetailLines(found, socket.FormatPrice))
+            db.MsgLine(line);
         Button(db, "Until tomorrow", $"snooze {target} 1d", "Hide this for 24 hours", "§e");
         Button(db, $"Never suggest {kindName}", $"disable {args.Kind}", "Turn this kind off, undo it in /cofl op settings", "§c");
         if (!string.IsNullOrEmpty(found?.StartAsGoal))

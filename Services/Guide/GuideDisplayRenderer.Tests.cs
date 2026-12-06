@@ -51,6 +51,70 @@ public class GuideDisplayRendererTests
         title.Hover.Should().Contain("Collect and refill the composter").And.Contain("Takes about 1–2 minutes of your time, travel included");
     }
 
+    private static Recommendation Kat(double? profit = 4_200_000, double? perHour = 90_000)
+        => new()
+        {
+            Kind = "kat", Id = "kat:start", Type = "slot", Title = "Start a Kat pet upgrade",
+            Value = new ValueEstimate { OneOffProfit = profit, CoinsPerHour = perHour, RateBasis = "wall_hour", ActiveMinutesMin = 2, ActiveMinutesMax = 3, ActiveMinutes = 2.5 }
+        };
+
+    [Test]
+    public void PassiveTitleShowsProfitForTheAttentionItCosts_NotAPerHourRate()
+    {
+        var title = Render(Snapshot(Kat())).Lines[0];
+
+        title.Text.Should().Be("§6§lStart a Kat pet upgrade §a+4,200,000 §7for 2–3 min §7· passive");
+        title.Text.Should().NotContain("/h");
+        title.Hover.Should().Contain("Passive");
+    }
+
+    [Test]
+    public void PassiveNextTaskLineUsesTheSameForm()
+    {
+        var line = Render(Snapshot(Composter(), false, Kat())).Lines.Single(l => l.Text.StartsWith("§7Next task"));
+
+        line.Text.Should().Be("§7Next task: §fStart a Kat pet upgrade §a+4,200,000 §7for 2–3 min §7· passive");
+    }
+
+    [Test]
+    public void PassiveWithoutCycleProfit_FallsBackToTheRateMarkedPassive()
+    {
+        var title = Render(Snapshot(Kat(profit: null))).Lines[0];
+
+        title.Text.Should().Be("§6§lStart a Kat pet upgrade §a+90,000/h §7· passive");
+    }
+
+    [Test]
+    public void ActiveTaskKeepsThePerHourRate()
+    {
+        var active = new Recommendation
+        {
+            Kind = "active_task", Id = "active_task:Mithril", Title = "Mine Mithril",
+            Value = new ValueEstimate { CoinsPerHour = 2_000_000, RateBasis = "active_hour" }
+        };
+
+        Render(Snapshot(active)).Lines[0].Text.Should().Be("§6§lMine Mithril §a+2,000,000/h");
+    }
+
+    [Test]
+    public void PassiveDetailLines_ShowCycleProfit_Minutes_HourlyEquivalent_AndParallelism()
+    {
+        var lines = GuideDisplayRenderer.PassiveDetailLines(Kat(profit: 210_000_000), Format);
+
+        lines.Should().Equal(
+            "§7Profit per cycle: §a+210,000,000",
+            "§7Your time: §b2–3 min§7 for starting and collecting, travel included",
+            "§7≈ §a5,040,000,000 §7per hour of your time",
+            "§7Runs in parallel with your other tasks while Kat works");
+    }
+
+    [Test]
+    public void PassiveDetailLines_AreEmptyForActiveOrUnvaluedItems()
+    {
+        GuideDisplayRenderer.PassiveDetailLines(Composter(), Format).Should().BeEmpty();
+        GuideDisplayRenderer.PassiveDetailLines(Kat(profit: null), Format).Should().BeEmpty();
+    }
+
     [Test]
     public void EqualMinAndMaxShowOneNumber()
     {
@@ -192,11 +256,52 @@ public class GuideDisplayRendererTests
     [Test]
     public void NoFocusShowsOneIdleLine([Values(null, "idle")] string status)
     {
-        var display = Render(new FocusSnapshot { Status = status ?? "unavailable" });
+        var display = Render(new FocusSnapshot { Status = status ?? "idle" });
 
         display.Lines.Should().ContainSingle().Which.Text.Should().Contain("Nothing worth doing right now");
         display.Id.Should().Be(3);
         display.Ttl.Should().Be(600);
+    }
+
+    [Test]
+    public void UnavailableFocus_SaysItIsWorking_NotThatThereIsNothingToDo()
+    {
+        var snapshot = new FocusSnapshot { Status = "unavailable" };
+
+        var display = Render(snapshot);
+
+        display.Lines.Should().ContainSingle().Which.Text.Should().Be("§7Working out your next step…");
+        GuideDisplayRenderer.Summary(snapshot, p => p.ToString()).Should().NotContain("nothing");
+    }
+
+    [Test]
+    public void UnavailableFocus_AfterTheRetriesRanOut_SaysThereIsNoAdviceInsteadOfWorking()
+    {
+        var snapshot = new FocusSnapshot { Status = "unavailable" };
+
+        var display = GuideDisplayRenderer.Render(snapshot, p => p.ToString(), retriesExhausted: true);
+
+        display.Lines.Should().ContainSingle().Which.Text.Should().Be("§7No advice right now – it updates as you play");
+        GuideDisplayRenderer.Summary(snapshot, p => p.ToString(), retriesExhausted: true).Should().Be("nothing right now");
+    }
+
+    [Test]
+    public void SnapshotWithoutStatusAndFocus_IsTreatedAsUnavailable_LikeTheRefresherDoes()
+    {
+        var snapshot = new FocusSnapshot { Status = null };
+
+        GuideRefresher.IsUnavailable(snapshot).Should().BeTrue();
+        Render(snapshot).Lines.Should().ContainSingle().Which.Text.Should().Be(GuideDisplayRenderer.WorkingText);
+    }
+
+    [Test]
+    public void Summary_OfAPassiveFocus_UsesThePassiveSegment()
+    {
+        var snapshot = Snapshot(Kat(profit: 4_200_000));
+
+        var summary = GuideDisplayRenderer.Summary(snapshot, Format);
+
+        summary.Should().Contain("passive").And.Contain("for 2–3 min");
     }
 
     [Test]

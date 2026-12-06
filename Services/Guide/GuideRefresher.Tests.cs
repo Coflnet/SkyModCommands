@@ -411,6 +411,116 @@ public class GuideRefresherTests
     }
 
     [Test]
+    public async Task AnUnavailableFocus_IsReadAgainShortly_AndTheAnswerIsShown()
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => ++reads == 1 ? new FocusSnapshot { Revision = 1, Status = "unavailable" } : snapshot);
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(1);
+
+        await Activity();
+        await WaitFor(() => sent.Count >= 2);
+        await refresher.Idle;
+
+        reads.Should().Be(2);
+        sent[0].data.Should().Contain("Working out your next step");
+        sent[1].data.Should().Contain("Kat is done");
+    }
+
+    [Test]
+    public async Task AnUnavailableFocusFromRefreshNow_IsReadAgainToo()
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => { reads++; return snapshot; });
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(1);
+
+        await refresher.RefreshNow(new FocusSnapshot { Revision = 1, Status = "unavailable" });
+        await WaitFor(() => reads >= 1);
+        await refresher.Idle;
+
+        sent.Should().Contain(r => r.data.Contains("Kat is done"));
+    }
+
+    [Test]
+    public async Task AnUnavailableFocusThatStays_IsReadAgainOnlyAFewTimes()
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new FocusSnapshot { Revision = ++reads, Status = "unavailable" });
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(1);
+
+        await Activity();
+        await WaitFor(() => reads > GuideRefresher.MaxRefinements);
+        await Task.Delay(100);
+        await refresher.Idle;
+
+        reads.Should().Be(GuideRefresher.MaxRefinements + 1);
+    }
+
+    [Test]
+    public async Task AnUnavailableFocusThatStays_ShowsANeutralLineInsteadOfWorking()
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new FocusSnapshot { Revision = ++reads, Status = "unavailable" });
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(1);
+
+        await Activity();
+        await WaitFor(() => reads > GuideRefresher.MaxRefinements);
+        await Task.Delay(100);
+        await refresher.Idle;
+
+        sent.First().data.Should().Contain("Working out your next step");
+        sent.Last().data.Should().Contain("No advice right now").And.NotContain("Working out");
+    }
+
+    [Test]
+    public async Task TheUnavailableRetries_StartOverAfterAnAppliedSnapshot()
+    {
+        var reads = 0;
+        var unavailable = true;
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => unavailable
+                ? new FocusSnapshot { Revision = 100 + ++reads, Status = "unavailable" }
+                : new FocusSnapshot { Revision = 1000 + ++reads, Status = "idle" });
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(1);
+        await Activity();
+        await WaitFor(() => reads > GuideRefresher.MaxRefinements);
+        await Quiet();
+        var exhaustedReads = reads;
+
+        unavailable = false;
+        await refresher.RefreshNow();
+        await Quiet();
+        unavailable = true;
+        await refresher.RefreshNow();
+        await Quiet();
+        await WaitFor(() => reads >= exhaustedReads + 1 + GuideRefresher.MaxRefinements + 1);
+        await Quiet();
+
+        reads.Should().Be(exhaustedReads + 1 + GuideRefresher.MaxRefinements + 1);
+    }
+
+    [Test]
+    public async Task APendingPlanTogetherWithAnUnavailableFocus_DoesNotHalveTheFocusRetries()
+    {
+        var reads = 0;
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new FocusSnapshot { Revision = ++reads, Status = "unavailable" });
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => PendingPlan());
+        refresher.RefineDelay = TimeSpan.FromMilliseconds(1);
+
+        await Activity();
+        await WaitFor(() => reads > GuideRefresher.MaxRefinements);
+        await Quiet();
+
+        reads.Should().BeGreaterThan(GuideRefresher.MaxRefinements, "the plan refinements do not spend the focus budget");
+        sent.Last().data.Should().Contain("No advice right now");
+    }
+
+    [Test]
     public async Task Stopping_EndsAWaitingRefinement()
     {
         var reads = 0;

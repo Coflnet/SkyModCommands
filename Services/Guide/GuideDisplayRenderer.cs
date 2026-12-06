@@ -20,7 +20,9 @@ public static class GuideDisplayRenderer
     public const int SkipMinutes = 30;
     public const string SnoozeDuration = "2h";
     public const string DetailCommand = "/cofl op";
+    public const string WorkingText = "§7Working out your next step…";
     public const string IdleText = "§7Nothing worth doing right now";
+    public const string NoAdviceText = "§7No advice right now – it updates as you play";
     public const string NoCommandHover = "Moves on by itself once the game shows it is done";
     public const string RowHover = "Click for skip, snooze and more";
     private const string RangeSeparator = "–";
@@ -51,13 +53,14 @@ public static class GuideDisplayRenderer
     public static string SnoozeCommand(string kind, string id) => $"{DetailCommand} snooze {kind} {id} {SnoozeDuration}";
     public static string MoreCommand(string kind, string id) => $"{DetailCommand} more {kind} {id}";
 
-    public static InfoDisplayDto Render(FocusSnapshot snapshot, Func<double, string> formatPrice)
+    /// <param name="retriesExhausted">The server still could not answer after all retries: say so instead of "working".</param>
+    public static InfoDisplayDto Render(FocusSnapshot snapshot, Func<double, string> formatPrice, bool retriesExhausted = false)
     {
         var display = new InfoDisplayDto { Id = DisplayId, Ttl = Ttl, Title = "§6§lAdvisor" };
         var focus = snapshot?.Focus;
         if (focus == null || snapshot.Status != "ok")
         {
-            display.Lines.Add(IdleLine(snapshot));
+            display.Lines.Add(IdleLine(snapshot, retriesExhausted));
             return display;
         }
         display.Lines.Add(TitleLine(focus, snapshot.Pinned, formatPrice));
@@ -69,17 +72,19 @@ public static class GuideDisplayRenderer
     }
 
     /// <summary>Short text for the "Advisor:" line of the goal view.</summary>
-    public static string Summary(FocusSnapshot snapshot, Func<double, string> formatPrice)
+    public static string Summary(FocusSnapshot snapshot, Func<double, string> formatPrice, bool retriesExhausted = false)
     {
         if (snapshot?.Focus == null || snapshot.Status != "ok")
-            return "nothing right now";
+            return GuideRefresher.IsUnavailable(snapshot) && !retriesExhausted ? "working out your next step" : "nothing right now";
+        if (IsPassive(snapshot.Focus))
+            return snapshot.Focus.Title + ValueSegment(snapshot.Focus, formatPrice);
         var value = ValueText(snapshot.Focus, formatPrice);
         return value == null ? snapshot.Focus.Title : $"{snapshot.Focus.Title} {value}";
     }
 
     public static string Hash(InfoDisplayDto display) => Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(display))));
 
-    internal static ChatPartDto IdleLine(FocusSnapshot snapshot)
+    internal static ChatPartDto IdleLine(FocusSnapshot snapshot, bool retriesExhausted = false)
     {
         if (snapshot is { Pinned: true, Status: "done" })
             return new ChatPartDto
@@ -88,18 +93,22 @@ public static class GuideDisplayRenderer
                 Hover = "Click to go back to the automatic focus",
                 OnClick = $"{DetailCommand} unpin"
             };
-        return new ChatPartDto { Text = IdleText, Hover = "Click for the full plan", OnClick = DetailCommand };
+        var text = UnavailableText(snapshot, retriesExhausted);
+        return new ChatPartDto { Text = text, Hover = "Click for the full plan", OnClick = DetailCommand };
+    }
+
+    private static string UnavailableText(FocusSnapshot snapshot, bool retriesExhausted)
+    {
+        if (!GuideRefresher.IsUnavailable(snapshot))
+            return IdleText;
+        return retriesExhausted ? NoAdviceText : WorkingText;
     }
 
     internal static ChatPartDto TitleLine(Recommendation focus, bool pinned, Func<double, string> formatPrice)
     {
         var text = new StringBuilder($"§6§l{focus.Title}");
-        var value = ValueText(focus, formatPrice);
-        if (value != null)
-            text.Append($" §a{value}");
+        text.Append(ValueSegment(focus, formatPrice));
         var range = RangeText(focus.Value);
-        if (range != null)
-            text.Append($" §8· §b{range}");
         if (pinned)
             text.Append(" §7(pinned)");
         return new ChatPartDto { Text = text.ToString(), Hover = TitleHover(focus, range), OnClick = DetailCommand };
@@ -130,12 +139,7 @@ public static class GuideDisplayRenderer
         if (next == null)
             return null;
         var text = new StringBuilder($"§7Next task: §f{next.Title}");
-        var value = ValueText(next, formatPrice);
-        if (value != null)
-            text.Append($" §a{value}");
-        var range = RangeText(next.Value);
-        if (range != null)
-            text.Append($" §8· §b{range}");
+        text.Append(ValueSegment(next, formatPrice));
         return new ChatPartDto
         {
             Text = text.ToString(),
@@ -170,6 +174,72 @@ public static class GuideDisplayRenderer
         return value.PaybackHours is > 0 ? PaybackText(value.PaybackHours.Value) : null;
     }
 
+    /// <summary>
+    /// A passive slot (Kat, forge, composter): the player only spends a few minutes starting it, then it runs on its own
+    /// next to other tasks. Its rate is per wall hour, which must not read like the "+X/h" of an active task.
+    /// </summary>
+    public static bool IsPassive(Recommendation recommendation) => recommendation?.Value?.RateBasis == "wall_hour";
+
+    /// <summary>
+    /// The colored value part of a HUD or plan line, with a leading space, empty when nothing is known. Active:
+    /// "+X/h · 1–2 min"; passive: "+4.2M for 2–3 min · passive" (the profit of one cycle for the attention it costs).
+    /// </summary>
+    public static string ValueSegment(Recommendation recommendation, Func<double, string> formatPrice)
+    {
+        if (IsPassive(recommendation))
+            return PassiveSegment(recommendation.Value, formatPrice);
+        var text = new StringBuilder();
+        var value = ValueText(recommendation, formatPrice);
+        if (value != null)
+            text.Append($" §a{value}");
+        var range = RangeText(recommendation?.Value);
+        if (range != null)
+            text.Append($" §8· §b{range}");
+        return text.ToString();
+    }
+
+    private static string PassiveSegment(ValueEstimate value, Func<double, string> formatPrice)
+    {
+        var range = RangeText(value);
+        if (value.OneOffProfit is > 0)
+            return $" §a+{formatPrice(value.OneOffProfit.Value)}" + (range == null ? "" : $" §7for {range}") + " §7· passive";
+        if (value.CoinsPerHour is > 0)
+            return $" §a+{formatPrice(value.CoinsPerHour.Value)}/h §7· passive";
+        return " §7passive";
+    }
+
+    /// <summary>
+    /// The full form for the chat views: profit per cycle, the player's minutes, what that is per hour of the player's
+    /// time and that the slot runs in parallel. Empty for anything that is not a passive slot with a known cycle profit.
+    /// </summary>
+    public static List<string> PassiveDetailLines(Recommendation recommendation, Func<double, string> formatPrice)
+    {
+        var value = recommendation?.Value;
+        var lines = new List<string>();
+        if (!IsPassive(recommendation) || value?.OneOffProfit is not > 0)
+            return lines;
+        lines.Add($"§7Profit per cycle: §a+{formatPrice(value.OneOffProfit.Value)}");
+        var minutes = value.ActiveMinutes ?? Midpoint(value);
+        var range = RangeText(value);
+        if (range != null)
+            lines.Add($"§7Your time: §b{range}§7 for starting and collecting, travel included");
+        if (minutes is > 0)
+            lines.Add($"§7≈ §a{formatPrice(value.OneOffProfit.Value / minutes.Value * 60)} §7per hour of your time");
+        lines.Add($"§7Runs in parallel with your other tasks while {Worker(recommendation.Kind)} works");
+        return lines;
+    }
+
+    private static double? Midpoint(ValueEstimate value)
+        => value.ActiveMinutesMin == null || value.ActiveMinutesMax == null ? null : (value.ActiveMinutesMin + value.ActiveMinutesMax) / 2;
+
+    private static string Worker(string kind) => kind switch
+    {
+        "kat" => "Kat",
+        "forge" => "the Forge",
+        "composter" => "the Composter",
+        _ => "it"
+    };
+
     /// <summary>"1–2 min", "3 min" when both ends are equal, null without a range.</summary>
     public static string RangeText(ValueEstimate value)
     {
@@ -186,7 +256,9 @@ public static class GuideDisplayRenderer
         if (!string.IsNullOrWhiteSpace(focus.Summary))
             parts.Add(focus.Summary);
         if (range != null)
-            parts.Add($"Takes about {range.Replace(" min", "")} minutes of your time, travel included");
+            parts.Add($"Takes about {range.Replace(" min", "")} minutes of your time{(IsPassive(focus) ? " (starting and collecting)" : "")}, travel included");
+        if (IsPassive(focus))
+            parts.Add("Passive: it runs on its own afterwards, do other tasks meanwhile");
         parts.Add("Click for the full plan");
         return string.Join("\n", parts);
     }

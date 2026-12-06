@@ -269,6 +269,24 @@ public class OptimizeCommandTests
     }
 
     [Test]
+    public async Task MoreMenuOfAPassiveSlot_ShowsTheFullTimeValueForm()
+    {
+        var kat = new Recommendation
+        {
+            Kind = "kat", Id = "kat:start", Title = "Start a Kat pet upgrade",
+            Value = new ValueEstimate { OneOffProfit = 6_000_000, RateBasis = "wall_hour", ActiveMinutesMin = 2, ActiveMinutesMax = 4, ActiveMinutes = 3 }
+        };
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Status = "ok", Focus = kat });
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(new RecommendationPlan());
+
+        await Run("more kat kat:start");
+
+        socket.AllText.Should().Contain("Profit per cycle").And.Contain("2–4 min").And.Contain("per hour of your time")
+            .And.Contain("Runs in parallel with your other tasks while Kat works");
+    }
+
+    [Test]
     public async Task MoreMenuOmitsWalkAndUnpinWhenNotApplicable()
     {
         api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))

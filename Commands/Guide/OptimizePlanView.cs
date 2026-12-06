@@ -94,15 +94,13 @@ public static class OptimizePlanView
     private static void ItemLine(DialogBuilder db, Recommendation item, Func<double, string> formatPrice, string prefix)
     {
         var text = new StringBuilder($"{prefix}§f{item.Title}");
-        var value = GuideDisplayRenderer.ValueText(item, formatPrice);
-        if (value != null)
-            text.Append($" §a{value}");
-        var range = GuideDisplayRenderer.RangeText(item.Value);
-        if (range != null)
-            text.Append($" §8· §b{range}");
+        text.Append(GuideDisplayRenderer.ValueSegment(item, formatPrice));
         if (item.Affordable == false)
             text.Append(" §c(not affordable yet)");
         var hover = string.IsNullOrWhiteSpace(item.Summary) ? "Click to focus on this" : $"{item.Summary}\n§7Click to focus on this";
+        var detail = GuideDisplayRenderer.PassiveDetailLines(item, formatPrice);
+        if (detail.Count > 0)
+            hover = string.Join("\n", detail) + "\n" + hover;
         var click = GuideDisplayRenderer.IsSafeTarget(item) ? GuideDisplayRenderer.FocusCommand(item.Kind, item.Id) : null;
         db.MsgLine(text.ToString(), click, hover);
     }

@@ -38,6 +38,8 @@ public class GuideRefresher
     private readonly object sync = new();
     private bool followUp;
     private int refinements;
+    private int unavailableRetries;
+    private bool retriesExhausted;
     private Task planRead = Task.CompletedTask;
     private readonly CancellationTokenSource stopping = new();
 
@@ -245,15 +247,55 @@ public class GuideRefresher
 
     private void Apply(FocusSnapshot snapshot)
     {
-        var dto = GuideDisplayRenderer.Render(snapshot, socket.FormatPrice);
+        var exhausted = FollowUnavailableFocus(snapshot);
+        var dto = GuideDisplayRenderer.Render(snapshot, socket.FormatPrice, exhausted);
         var hash = GuideDisplayRenderer.Hash(dto);
         if (snapshot.Revision == lastRevision && hash == lastHash)
             return;
         LastFocus = snapshot;
         lastRevision = snapshot.Revision;
         lastHash = hash;
-        slot.SetAdvisor(dto, GuideDisplayRenderer.Summary(snapshot, socket.FormatPrice));
+        slot.SetAdvisor(dto, GuideDisplayRenderer.Summary(snapshot, socket.FormatPrice, exhausted));
     }
+
+    /// <summary>
+    /// A snapshot the server could not answer yet (its replica has no plan; the build runs in the background, nothing
+    /// pushes when it finishes) is read again after <see cref="RefineDelay"/>, at most <see cref="MaxRefinements"/> times
+    /// in a row, whichever path delivered it (<see cref="RefreshNow"/> included). The budget is its own (independent of
+    /// the plan refinements) and starts over with every applied snapshot. Returns whether the retries ran out, which
+    /// the display shows as a neutral line instead of "working".
+    /// </summary>
+    private bool FollowUnavailableFocus(FocusSnapshot snapshot)
+    {
+        bool retry, exhausted;
+        lock (sync)
+        {
+            retry = TakeUnavailableRetry(IsUnavailable(snapshot));
+            exhausted = retriesExhausted;
+        }
+        if (retry)
+            _ = RefineLater();
+        return exhausted;
+    }
+
+    private bool TakeUnavailableRetry(bool unavailable)
+    {
+        if (!unavailable)
+        {
+            unavailableRetries = 0;
+            retriesExhausted = false;
+            return false;
+        }
+        retriesExhausted = unavailableRetries >= MaxRefinements;
+        if (retriesExhausted)
+            return false;
+        unavailableRetries++;
+        return true;
+    }
+
+    /// <summary>No focus although the server did not say that there is nothing to do (idle) or that the pin is finished (done).</summary>
+    internal static bool IsUnavailable(FocusSnapshot snapshot)
+        => snapshot != null && (snapshot.Status == "unavailable" || (snapshot.Focus == null && snapshot.Status is not ("idle" or "done" or "ok")));
 
     private async Task LearnNextEvent(string player)
     {
