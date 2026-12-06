@@ -449,4 +449,72 @@ public class GuideRefresherTests
             await Task.Delay(5);
         condition().Should().BeTrue();
     }
+
+    [Test]
+    public async Task TheFocusIsDrawnWhileTheSlowPlanIsStillLoading()
+    {
+        var planGate = new TaskCompletionSource<RecommendationPlan>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).Returns(planGate.Task);
+
+        refresher.OnActivity().Should().BeTrue();
+        await WaitUntil(() => sent.Count == 1);
+
+        sent[0].data.Should().Contain("Kat is done");
+        refresher.Idle.IsCompleted.Should().BeFalse("the single flight lasts until the plan read ended");
+        planGate.SetResult(new RecommendationPlan());
+        await refresher.Idle;
+        sent.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task ASlowPlanDoesNotOverwriteTheFocus()
+    {
+        var planGate = new TaskCompletionSource<RecommendationPlan>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).Returns(planGate.Task);
+        refresher.OnActivity();
+        await WaitUntil(() => sent.Count == 1);
+        snapshot = new FocusSnapshot { Revision = 2, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:x", Title = "Forge is done", Steps = new List<GuideStep>() } };
+        refresher.OnPush(2).Should().BeFalse("a refresh is running, the push waits as a follow-up");
+
+        planGate.SetResult(new RecommendationPlan());
+        await refresher.Idle;
+        await WaitUntil(() => sent.Count == 2);
+
+        sent.Last().data.Should().Contain("Forge is done");
+    }
+
+    [Test]
+    public async Task APlanFailureStillShowsTheFocus()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("down"));
+
+        await Activity();
+
+        sent.Should().ContainSingle();
+        refresher.PlanBackoff.Failures.Should().Be(1);
+    }
+
+    [Test]
+    public async Task AFocusFailureStillWaitsForThePlanBeforeReleasing()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("down"));
+
+        await Activity();
+
+        refresher.FocusBackoff.Failures.Should().Be(1);
+        api.Verify(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task TheFirstActivityAfterConnectRefreshesWithoutWaitingForTheDebounce()
+    {
+        (await Activity()).Should().BeTrue();
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        for (var i = 0; i < 200 && !condition(); i++)
+            await Task.Delay(10);
+        condition().Should().BeTrue();
+    }
 }

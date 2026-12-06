@@ -5,6 +5,9 @@ using AwesomeAssertions;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.Commands.MC;
 using Coflnet.Sky.Commands.Shared;
+using Coflnet.Sky.PlayerState.Client.Api;
+using Coflnet.Sky.PlayerState.Client.Model;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 
@@ -94,6 +97,34 @@ public class GuideGateTests
             throw new InvalidOperationException("settings outage");
         }
         public Task SaveChoice(GuideChoice choice) => Task.CompletedTask;
+    }
+
+    private class FixedChoiceStore : IGuideChoiceStore
+    {
+        public Task<GuideChoice> LoadChoice() => Task.FromResult(GuideChoice.On);
+        public Task SaveChoice(GuideChoice choice) => Task.CompletedTask;
+    }
+
+    [Test]
+    public async Task ActivityBeforeTheChoiceLoadedRefreshesOnceItLoaded()
+    {
+        var api = new Mock<IRecommendationApi>();
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<System.Threading.CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Revision = 1, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "k", Title = "t", Steps = new List<GuideStep>() } });
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<System.Threading.CancellationToken>())).ReturnsAsync(new RecommendationPlan());
+        var service = new RecommendationService(api.Object, NullLogger<RecommendationService>.Instance);
+        var socket = Socket("2.0.0", false);
+        socket.Setup(s => s.FormatPrice(It.IsAny<double>())).Returns<double>(p => p.ToString("N0"));
+        GuideSession session = null;
+        var slot = new GuideSlot(socket.Object, () => session.Choice == GuideChoice.On);
+        var refresher = new GuideRefresher(socket.Object, slot, () => service, () => session.Choice == GuideChoice.On);
+        session = new GuideSession(slot, refresher, new FixedChoiceStore());
+
+        refresher.OnActivity().Should().BeFalse("the choice is not known yet");
+        await session.EnsureChoiceLoaded();
+        await refresher.Idle;
+
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<System.Threading.CancellationToken>()), Times.Once);
     }
 
     [Test]

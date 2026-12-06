@@ -174,9 +174,18 @@ public class GuideRefresher
     {
         await slot.EnsureSourceLoaded();
         var player = socket.SessionInfo.McName;
-        var snapshot = known ?? await GetFocus(player);
-        Apply(snapshot);
-        await LearnNextEvent(player);
+        // the plan only learns the next event, so it runs next to the focus and never delays the display
+        var plan = LearnNextEvent(player);
+        try
+        {
+            var snapshot = known ?? await GetFocus(player);
+            Apply(snapshot);
+        }
+        finally
+        {
+            // keeps the single flight: the next refresh starts after this plan read ended
+            await plan;
+        }
     }
 
     private async Task<FocusSnapshot> GetFocus(string player)

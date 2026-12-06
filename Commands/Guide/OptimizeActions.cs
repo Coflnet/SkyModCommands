@@ -269,8 +269,9 @@ public class OptimizeActions
     }
 
     /// <summary>
-    /// <c>buy &lt;ITEM_TAG&gt; &lt;RARITY&gt;</c>: opens the cheapest active BIN auction, the next ones are tried
-    /// by <see cref="AuctionOpenWatch"/> when it turns out to be gone.
+    /// <c>buy &lt;ITEM_TAG&gt; &lt;RARITY&gt; [auctionUuid]</c>: opens the auction the estimate is based on first when it is
+    /// still available, then the cheapest active BIN auctions. The next ones are tried by <see cref="AuctionOpenWatch"/>
+    /// when one turns out to be gone.
     /// </summary>
     private async Task BuyPet(OptimizeArguments args)
     {
@@ -279,19 +280,20 @@ public class OptimizeActions
             await BuyNext();
             return;
         }
-        if (!TryParseBuy(args, out var tag, out var tier))
+        if (!TryParseBuy(args, out var request))
         {
             await Say("§cUse /cofl op buy <ITEM_TAG> <RARITY>, for example PET_BEE COMMON");
             return;
         }
         var watch = socket.SessionInfo.GetAuctionWatch();
-        var found = await FindCandidates(tag, tier, watch.GoneUuids());
+        var found = await FindCandidates(request, watch.GoneUuids());
+        var tier = request.Tier.ToString().ToUpperInvariant();
         if (found == null)
             await Say("§cCouldn't look up auctions right now, try again in a moment");
         else if (found.Count == 0)
-            await Say($"§7No active auction found for §f{tag} {tier.ToString().ToUpperInvariant()}§7, try again in a moment");
+            await Say($"§7No active auction found for §f{request.Tag} {tier}§7, try again in a moment");
         else
-            watch.StartBuy(socket, found, $"/cofl op buy {tag} {tier.ToString().ToUpperInvariant()}");
+            watch.StartBuy(socket, found, $"/cofl op buy {request.Tag} {tier}{(request.AuctionUuid == null ? "" : " " + request.AuctionUuid)}");
     }
 
     private static bool IsNext(OptimizeArguments args)
@@ -304,23 +306,79 @@ public class OptimizeActions
             await Say("§7There is no other auction to open, run /cofl op buy again");
     }
 
-    private static bool TryParseBuy(OptimizeArguments args, out string tag, out Tier tier)
+    internal record BuyRequest(string Tag, Tier Tier, string AuctionUuid);
+
+    /// <summary>The rarity and an optional auction uuid (32 hex chars, the dashed form is accepted), normalized to the undashed form.</summary>
+    internal static bool TryParseBuy(OptimizeArguments args, out BuyRequest request)
     {
-        tag = args.Kind.ToUpperInvariant();
-        tier = default;
+        request = null;
+        var tag = args.Kind.ToUpperInvariant();
         var validTag = tag.Length > 0 && tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
-        return validTag && Enum.TryParse(args.ItemId, true, out tier) && Enum.IsDefined(tier);
+        var words = args.ItemId.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (!validTag || words.Length is < 1 or > 2)
+            return false;
+        if (!Enum.TryParse<Tier>(words[0], true, out var tier) || !Enum.IsDefined(tier))
+            return false;
+        string uuid = null;
+        if (words.Length == 2 && !TryNormalizeUuid(words[1], out uuid))
+            return false;
+        request = new BuyRequest(tag, tier, uuid);
+        return true;
     }
 
-    private async Task<List<AuctionCandidate>> FindCandidates(string tag, Tier tier, IReadOnlyCollection<string> gone)
+    private static bool TryNormalizeUuid(string text, out string uuid)
+    {
+        uuid = text.Replace("-", "").ToLowerInvariant();
+        return uuid.Length == 32 && uuid.All(char.IsAsciiHexDigit);
+    }
+
+    private async Task<List<AuctionCandidate>> FindCandidates(BuyRequest request, IReadOnlyCollection<string> gone)
     {
         try
         {
-            return await socket.GetService<IPetAuctionSource>().Cheapest(tag, tier, socket.SessionInfo.McUuid, MaxCandidates, gone);
+            var source = socket.GetService<IPetAuctionSource>();
+            var exact = await FindExact(source, request, gone);
+            var cheapest = await CheapestOrNull(source, request, gone);
+            if (exact == null)
+                return cheapest;
+            var others = cheapest ?? new List<AuctionCandidate>();
+            return others.Where(c => c.Uuid != exact.Uuid).Prepend(exact).Take(MaxCandidates).ToList();
         }
         catch (Exception e)
         {
-            logger.LogWarning(e, "could not look up auctions for {tag} {tier}", tag, tier);
+            logger.LogWarning(e, "could not look up auctions for {tag} {tier}", request.Tag, request.Tier);
+            return null;
+        }
+    }
+
+    /// <summary>The cheapest list, null when the lookup failed (the caller decides whether the exact auction is enough).</summary>
+    private async Task<List<AuctionCandidate>> CheapestOrNull(IPetAuctionSource source, BuyRequest request, IReadOnlyCollection<string> gone)
+    {
+        try
+        {
+            return await source.Cheapest(request.Tag, request.Tier, socket.SessionInfo.McUuid, MaxCandidates, gone);
+        }
+        catch (Exception e)
+        {
+            if (request.AuctionUuid == null)
+                throw;
+            logger.LogWarning(e, "could not look up the cheapest {tag} {tier}", request.Tag, request.Tier);
+            return null;
+        }
+    }
+
+    /// <summary>The requested auction, null when none was requested, it is known gone or it no longer matches.</summary>
+    private async Task<AuctionCandidate> FindExact(IPetAuctionSource source, BuyRequest request, IReadOnlyCollection<string> gone)
+    {
+        if (request.AuctionUuid == null || gone.Contains(request.AuctionUuid))
+            return null;
+        try
+        {
+            return await source.FindActive(request.AuctionUuid, request.Tag, request.Tier, socket.SessionInfo.McUuid);
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "could not look up auction {uuid}, using the cheapest", request.AuctionUuid);
             return null;
         }
     }

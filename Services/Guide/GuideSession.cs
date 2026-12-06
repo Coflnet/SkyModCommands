@@ -128,6 +128,8 @@ public class GuideSession
             return;
         }
         await ApplyChoice();
+        // the activity that triggered the load was dropped while the choice was unknown
+        Refresher?.OnActivity();
     }
 
     /// <summary>The user opts in or out: remembered for the session and saved, and the slot follows right away.</summary>

@@ -1036,4 +1036,114 @@ public class OptimizeCommandTests
         auctions.Verify(a => a.Cheapest("PET_BEE", Tier.COMMON, It.IsAny<string>(), 5,
             It.Is<IReadOnlyCollection<string>>(g => g.Count == 2 && g.Contains("uuid1") && g.Contains("uuid2"))), Times.Once);
     }
+
+    private const string Exact = "0123456789abcdef0123456789abcdef";
+
+    [Test]
+    public async Task Buy_WithAuctionUuid_OpensThatAuctionFirstThenTheCheapest()
+    {
+        SetupBuy();
+        auctions.Setup(a => a.FindActive(Exact, "PET_BEE", Tier.COMMON, It.IsAny<string>()))
+            .ReturnsAsync(new AuctionCandidate(Exact, "sellerX", 9000));
+
+        await Run($"buy PET_BEE COMMON {Exact}");
+        now += Reply;
+        await Chat(GoneLine);
+        now += Reply;
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal($"/viewauction {Exact}", "/viewauction uuid1", "/viewauction uuid2");
+    }
+
+    [Test]
+    public async Task Buy_WithDashedUuid_LooksUpTheUndashedForm()
+    {
+        SetupBuy();
+
+        await Run("buy PET_BEE COMMON 01234567-89ab-cdef-0123-456789abcdef");
+
+        auctions.Verify(a => a.FindActive(Exact, "PET_BEE", Tier.COMMON, It.IsAny<string>()), Times.Once);
+    }
+
+    [Test]
+    public async Task Buy_ExactAuctionAlsoAmongTheCheapest_IsNotListedTwice()
+    {
+        SetupBuy();
+        auctions.Setup(a => a.FindActive(Exact, "PET_BEE", Tier.COMMON, It.IsAny<string>()))
+            .ReturnsAsync(new AuctionCandidate("uuid2", "seller2", 2000));
+
+        await Run($"buy PET_BEE COMMON {Exact}");
+        now += Reply;
+        await Chat(GoneLine);
+        now += Reply;
+        await Chat(GoneLine);
+
+        socket.Executed.Should().Equal("/viewauction uuid2", "/viewauction uuid1", "/viewauction uuid3");
+    }
+
+    [Test]
+    public async Task Buy_ExactAuctionNoLongerMatches_UsesTheCheapest()
+    {
+        SetupBuy();
+        auctions.Setup(a => a.FindActive(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Tier>(), It.IsAny<string>()))
+            .ReturnsAsync((AuctionCandidate)null!);
+
+        await Run($"buy PET_BEE COMMON {Exact}");
+
+        socket.Executed.Should().Equal("/viewauction uuid1");
+    }
+
+    [Test]
+    public async Task Buy_ExactLookupFails_UsesTheCheapest()
+    {
+        SetupBuy();
+        auctions.Setup(a => a.FindActive(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Tier>(), It.IsAny<string>()))
+            .ThrowsAsync(new InvalidOperationException("db down"));
+
+        await Run($"buy PET_BEE COMMON {Exact}");
+
+        socket.Executed.Should().Equal("/viewauction uuid1");
+    }
+
+    [Test]
+    public async Task Buy_ExactAuctionKnownGone_IsNotLookedUpAgain()
+    {
+        SetupBuy(1);
+        auctions.Setup(a => a.FindActive(Exact, "PET_BEE", Tier.COMMON, It.IsAny<string>()))
+            .ReturnsAsync(new AuctionCandidate(Exact, "sellerX", 9000));
+        await Run($"buy PET_BEE COMMON {Exact}");
+        now += Reply;
+        await Chat(GoneLine);
+        now += TimeSpan.FromSeconds(2);
+
+        await Run($"buy PET_BEE COMMON {Exact}");
+
+        auctions.Verify(a => a.FindActive(Exact, It.IsAny<string>(), It.IsAny<Tier>(), It.IsAny<string>()), Times.Once);
+    }
+
+    [Test]
+    public async Task Buy_InvalidUuidToken_ShowsUsage()
+    {
+        SetupBuy();
+
+        await Run("buy PET_BEE COMMON not-a-uuid");
+
+        socket.AllText.Should().Contain("Use /cofl op buy");
+        socket.Executed.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Buy_CheapestLookupFailsButExactIsKnown_StillOpensTheExactAuction()
+    {
+        SetupBuy();
+        auctions.Setup(a => a.FindActive(Exact, "PET_BEE", Tier.COMMON, It.IsAny<string>()))
+            .ReturnsAsync(new AuctionCandidate(Exact, "sellerX", 9000));
+        auctions.Setup(a => a.Cheapest(It.IsAny<string>(), It.IsAny<Tier>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<IReadOnlyCollection<string>>()))
+            .ThrowsAsync(new InvalidOperationException("db down"));
+
+        await Run($"buy PET_BEE COMMON {Exact}");
+
+        socket.Executed.Should().Equal($"/viewauction {Exact}");
+        socket.AllText.Should().NotContain("Couldn't look up auctions");
+    }
 }
