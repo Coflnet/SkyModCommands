@@ -6,7 +6,7 @@ namespace Coflnet.Sky.Commands.MC
 {
     public class FirstModVersionAdapter : IModVersionAdapter
     {
-        private const string LinkToRelease = "https://github.com/Coflnet/skyblockmod/releases";
+        private const string LinkToRelease = "https://github.com/Coflnet/SkyblockModFabric/releases";
         private MinecraftSocket socket;
 
         public FirstModVersionAdapter(MinecraftSocket socket)
@@ -17,7 +17,7 @@ namespace Coflnet.Sky.Commands.MC
 
         private void SendUpdateMessage()
         {
-            socket.SendMessage(MinecraftSocket.COFLNET + McColorCodes.RED + "There is a newer mod version. Click this to open it on github", LinkToRelease);
+            socket.SendMessage(MinecraftSocket.COFLNET + McColorCodes.RED + "The Forge mod is discontinued. Click this to get the Fabric version on github", LinkToRelease);
         }
 
         public Task<bool> SendFlip(FlipInstance flip)

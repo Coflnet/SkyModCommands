@@ -87,8 +87,8 @@ namespace Coflnet.Sky.Commands.MC
 
         private void SendOutDated()
         {
-            SendMessage(new DialogBuilder().MsgLine("There is a newer mod version available. Please update as soon as possible. \nYou can click this to be redirected to the download.",
-                                        "https://github.com/Coflnet/skyblockmod/releases",
+            SendMessage(new DialogBuilder().MsgLine("The Forge mod is discontinued. Please switch to the Fabric version. \nYou can click this to be redirected to the download.",
+                                        "https://github.com/Coflnet/SkyblockModFabric/releases",
                                         "opens github"));
         }
     }
