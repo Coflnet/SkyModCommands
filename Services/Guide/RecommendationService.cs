@@ -21,6 +21,12 @@ public class RecommendationService
     internal static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan KindsMaxAge = TimeSpan.FromHours(1);
     public const int MaxSnoozeMinutes = 90 * 24 * 60;
+    public const string NoDerpyTermSlug = "no_derpy_term";
+    public const string PreferenceRejectedSlug = "preference_rejected";
+    public const string UntilDerpyAction = "until_derpy";
+    public const string ResumeCollectAction = "resume_collect";
+    public const string DerpyKind = "minion_collect";
+    public const string DerpyItemId = "minion_collect:until_derpy";
     public const string UnavailableSlug = "recommendation_unavailable";
 
     private readonly IRecommendationApi api;
@@ -58,6 +64,26 @@ public class RecommendationService
     {
         var minutes = (int)Math.Clamp(Math.Ceiling(duration.TotalMinutes), 1, MaxSnoozeMinutes);
         return SetPreference(player, kind, itemId, new RecommendationPreferenceUpdate(disabled: false, snoozeMinutes: minutes));
+    }
+
+    /// <summary>
+    /// Hides the minion collect item until Derpy takes office. The server answers 409 when no Derpy term is scheduled,
+    /// which surfaces as a <see cref="CoflnetException"/> with <see cref="NoDerpyTermSlug"/>.
+    /// </summary>
+    public async Task<RecommendationPreferences> SnoozeUntilDerpy(string player)
+    {
+        try
+        {
+            return await SetPreference(player, DerpyKind, DerpyItemId, new RecommendationPreferenceUpdate(disabled: false, until: "derpy"));
+        }
+        catch (PlayerState.Client.Client.ApiException e) when (e.ErrorCode == 409)
+        {
+            throw new CoflnetException(NoDerpyTermSlug, "No Derpy term is scheduled right now");
+        }
+        catch (PlayerState.Client.Client.ApiException e) when (e.ErrorCode == 400)
+        {
+            throw new CoflnetException(PreferenceRejectedSlug, "Couldn't save that preference right now");
+        }
     }
 
     public Task<RecommendationPreferences> Disable(string player, string kind, string itemId = null)

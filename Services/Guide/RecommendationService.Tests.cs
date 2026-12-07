@@ -110,4 +110,46 @@ public class RecommendationServiceTests
 
         logger.Entries.Should().NotContain(e => e.Level >= Microsoft.Extensions.Logging.LogLevel.Warning);
     }
+
+    [Test]
+    public async Task SnoozeUntilDerpySendsTheUntilBodyWithoutMinutes()
+    {
+        RecommendationPreferenceUpdate sentBody = null;
+        api.Setup(a => a.RecommendationPlayerPlayerIdPreferencesKindItemIdPutAsync("Ekwav", "minion_collect", "minion_collect:until_derpy",
+                It.IsAny<RecommendationPreferenceUpdate>(), 0, It.IsAny<CancellationToken>()))
+            .Callback<string, string, string, RecommendationPreferenceUpdate, int, CancellationToken>((_, _, _, body, _, _) => sentBody = body)
+            .ReturnsAsync(new RecommendationPreferences());
+
+        await service.SnoozeUntilDerpy("Ekwav");
+
+        sentBody.Until.Should().Be("derpy");
+        sentBody.SnoozeMinutes.Should().BeNull();
+        sentBody.Disabled.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task SnoozeUntilDerpySurfacesNoTermAsItsOwnError()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdPreferencesKindItemIdPutAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<RecommendationPreferenceUpdate>(), 0, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PlayerState.Client.Client.ApiException(409, "no term"));
+
+        var failing = () => service.SnoozeUntilDerpy("Ekwav");
+
+        (await failing.Should().ThrowAsync<CoflnetException>()).Which.Slug.Should().Be(RecommendationService.NoDerpyTermSlug);
+    }
+
+    [Test]
+    public async Task SnoozeUntilDerpyHidesTheRawServerTextOfABadRequest()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdPreferencesKindItemIdPutAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<RecommendationPreferenceUpdate>(), 0, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PlayerState.Client.Client.ApiException(400, "\"invalid until\""));
+
+        var failing = () => service.SnoozeUntilDerpy("Ekwav");
+
+        var thrown = (await failing.Should().ThrowAsync<CoflnetException>()).Which;
+        thrown.Slug.Should().Be(RecommendationService.PreferenceRejectedSlug);
+        thrown.Message.Should().NotContain("invalid until");
+    }
 }

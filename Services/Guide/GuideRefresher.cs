@@ -33,6 +33,8 @@ public class GuideRefresher
     // lastPlanAt, nextEventAt and refinements are read and written by the refresh runs, the plan continuation and the ping: only under sync
     private DateTime lastPlanAt;
     private DateTime? nextEventAt;
+    // when the shown item asked to be pulled again (its server cache or throttle ends); only ever in the future
+    private DateTime? focusRefreshAt;
     private long? lastRevision;
     private string lastHash;
     private readonly object sync = new();
@@ -150,12 +152,15 @@ public class GuideRefresher
     /// <summary>Called on the ping: a due plan event or a missing display triggers a refresh. Never blocks.</summary>
     public bool Tick()
     {
-        if (!TryTakeNextEvent(out var previous))
+        if (!TryTakeNextEvent(out var previous, out var previousRefreshAt))
             return false;
         if (OnActivity())
             return true;
         lock (sync)
+        {
             nextEventAt ??= previous;
+            focusRefreshAt ??= previousRefreshAt;
+        }
         return false;
     }
 
@@ -163,16 +168,22 @@ public class GuideRefresher
     /// Whether the ping should refresh: the plan event is due or the display is missing. The event is cleared before the
     /// run starts, so an event the run learns is not overwritten.
     /// </summary>
-    private bool TryTakeNextEvent(out DateTime? previous)
+    private bool TryTakeNextEvent(out DateTime? previous, out DateTime? previousRefreshAt)
     {
         var hasAdvisor = slot.HasAdvisor;
         lock (sync)
         {
             previous = nextEventAt;
-            var due = nextEventAt != null && nextEventAt <= clock();
-            if (!due && hasAdvisor)
+            previousRefreshAt = focusRefreshAt;
+            var eventDue = nextEventAt != null && nextEventAt <= clock();
+            var refreshDue = focusRefreshAt != null && focusRefreshAt <= clock();
+            if (!eventDue && !refreshDue && hasAdvisor)
                 return false;
-            nextEventAt = null;
+            // only what is due is consumed, a later plan event must survive a refresh the focus asked for
+            if (eventDue)
+                nextEventAt = null;
+            if (refreshDue)
+                focusRefreshAt = null;
             return true;
         }
     }
@@ -248,6 +259,7 @@ public class GuideRefresher
     private void Apply(FocusSnapshot snapshot)
     {
         var exhausted = FollowUnavailableFocus(snapshot);
+        RememberRefreshAt(snapshot);
         var dto = GuideDisplayRenderer.Render(snapshot, socket.FormatPrice, exhausted);
         var hash = GuideDisplayRenderer.Hash(dto);
         if (snapshot.Revision == lastRevision && hash == lastHash)
@@ -256,6 +268,18 @@ public class GuideRefresher
         lastRevision = snapshot.Revision;
         lastHash = hash;
         slot.SetAdvisor(dto, GuideDisplayRenderer.Summary(snapshot, socket.FormatPrice, exhausted));
+    }
+
+    /// <summary>
+    /// The shown item says when it should be pulled again (a throttle or cache end); the ping takes it like a plan event,
+    /// so it is debounced by <see cref="MinInterval"/>. A time that has passed is ignored, the server would otherwise
+    /// make every ping pull again.
+    /// </summary>
+    private void RememberRefreshAt(FocusSnapshot snapshot)
+    {
+        var at = snapshot?.Focus?.RefreshAt;
+        lock (sync)
+            focusRefreshAt = at > clock() ? at : null;
     }
 
     /// <summary>

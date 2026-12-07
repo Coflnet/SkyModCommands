@@ -9,6 +9,7 @@ namespace Coflnet.Sky.Commands.MC;
     "/cofl op skip|snooze|more <kind> <id> [duration] - hide something for a while or open more choices",
     "/cofl op buy <ITEM_TAG> <RARITY> - open the cheapest auction of that item, the next cheapest when it is gone",
     "/cofl op disable|enable <kind> - never suggest a kind / suggest it again",
+    "/cofl op derpy minion_collect - hide minion collecting until Derpy takes office, except minions that would overflow before",
     "/cofl op settings|on|off|goals|advisor - hidden entries and the HUD display")]
 public class OptimizeCommand : McCommand
 {

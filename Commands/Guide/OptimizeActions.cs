@@ -70,6 +70,7 @@ public class OptimizeActions
         "disable" => Disable(args),
         "enable" => Enable(args),
         "undo" => Undo(args),
+        "derpy" => UntilDerpy(args),
         "settings" => ShowSettings(),
         "on" or "show" => OptIn(),
         "goals" => ShowGoals(),
@@ -282,6 +283,37 @@ public class OptimizeActions
         await Redraw();
     }
 
+    /// <summary>Hides the minion collect item until Derpy takes office; only minions that overflow before then stay.</summary>
+    private async Task UntilDerpy(OptimizeArguments args)
+    {
+        if (!CanChange() || !HasKind(args))
+            return;
+        if (!args.Kind.Equals(RecommendationService.DerpyKind, StringComparison.OrdinalIgnoreCase) || args.ItemId.Length > 0)
+        {
+            await Say("§cOnly minion collecting can wait for Derpy");
+            return;
+        }
+        RecommendationPreferences preferences;
+        try
+        {
+            preferences = await service.SnoozeUntilDerpy(Player);
+        }
+        catch (CoflnetException e) when (e.Slug == RecommendationService.NoDerpyTermSlug)
+        {
+            await Say("§cNo Derpy term is scheduled right now");
+            return;
+        }
+        await Say($"§7Waiting for Derpy{TakesOfficeText(preferences)}. Only minions that would overflow before then are shown, with how much to take. §8",
+            GuideDisplayRenderer.ResumeCollectCommand);
+        await Redraw();
+    }
+
+    private static string TakesOfficeText(RecommendationPreferences preferences)
+    {
+        var until = preferences?.Entries?.FirstOrDefault(e => e.ItemId == RecommendationService.DerpyItemId)?.SnoozedUntil;
+        return until == null ? "" : $" (takes office {OptimizePlanView.FormatDate(until.Value)} UTC if elected)";
+    }
+
     private async Task ShowSettings()
     {
         var preferences = service.GetPreferences(Player);
@@ -328,6 +360,8 @@ public class OptimizeActions
             db.MsgLine(line);
         Button(db, "Until tomorrow", $"snooze {target} 1d", "Hide this for 24 hours", "§e");
         Button(db, $"Never suggest {kindName}", $"disable {args.Kind}", "Turn this kind off, undo it in /cofl op settings", "§c");
+        if (found?.Actions?.Any(a => a?.Id == RecommendationService.UntilDerpyAction) == true)
+            Button(db, "Until Derpy", $"derpy {RecommendationService.DerpyKind}", "Hide this until Derpy takes office, minions that overflow before then stay", "§b");
         if (!string.IsNullOrEmpty(found?.StartAsGoal))
             Button(db, "Walk me through it", $"walk {target}", "Starts a goal with step by step guidance", "§a");
         if (guide.Slot.HasGoals)

@@ -290,6 +290,61 @@ public class GuideDisplayRendererTests
         ((string)json["text"]).Should().Be("§c[Skip] §e[Snooze 2h] §7[More]");
     }
 
+    private static Recommendation WithActions(params string[] ids)
+    {
+        var focus = Composter();
+        focus.Kind = "minion_collect";
+        focus.Id = "minion_collect:all";
+        focus.Actions = ids.Select(id => new RecommendationAction(id, "label", $"hover of {id}")).ToList();
+        return focus;
+    }
+
+    private static List<(string Text, string Click, string Hover)> ControlParts(FocusSnapshot snapshot)
+    {
+        var json = JObject.Parse(JsonConvert.SerializeObject(Render(snapshot).Lines.Last()));
+        return ((JArray)json["parts"]).Where(p => (string)p["text"] != " ")
+            .Select(p => ((string)p["text"], (string)p["onClick"], (string)p["hover"])).ToList();
+    }
+
+    [Test]
+    public void UntilDerpyActionAddsItsButtonBetweenSnoozeAndMore()
+    {
+        var parts = ControlParts(Snapshot(WithActions("until_derpy")));
+
+        parts.Select(p => p.Text).Should().Equal("§c[Skip]", "§e[Snooze 2h]", "§b[Until Derpy]", "§7[More]");
+        parts[2].Click.Should().Be("/cofl op derpy minion_collect");
+        parts[2].Hover.Should().Be("hover of until_derpy");
+    }
+
+    [Test]
+    public void ResumeCollectActionAddsCollectAllWithTheUndoCommand()
+    {
+        var parts = ControlParts(Snapshot(WithActions("resume_collect")));
+
+        parts.Select(p => p.Text).Should().Contain("§a[Collect all]");
+        parts.Single(p => p.Text == "§a[Collect all]").Click.Should().Be("/cofl op undo minion_collect minion_collect:until_derpy");
+    }
+
+    [Test]
+    public void UnknownActionsAreIgnoredAndOnlyOneExtraButtonIsShown()
+    {
+        ControlParts(Snapshot(WithActions("something_new"))).Select(p => p.Text).Should().Equal("§c[Skip]", "§e[Snooze 2h]", "§7[More]");
+
+        var parts = ControlParts(Snapshot(WithActions("something_new", "until_derpy", "resume_collect")));
+
+        parts.Select(p => p.Text).Should().Equal("§c[Skip]", "§e[Snooze 2h]", "§b[Until Derpy]", "§7[More]");
+    }
+
+    [Test]
+    public void ActionButtonsKeepTheDisplayWithinFiveLinesAndClicksSingleLine()
+    {
+        var display = Render(Snapshot(WithActions("until_derpy"), true, Next(), Next("x"), Next("y")));
+
+        display.Lines.Should().HaveCount(5);
+        ControlParts(Snapshot(WithActions("until_derpy", "resume_collect"))).Select(p => p.Click)
+            .Should().OnlyContain(c => c == null || (c.Length <= 256 && !c.Contains('\n') && c.StartsWith("/")));
+    }
+
     [Test]
     public void AtMostFiveLines()
     {

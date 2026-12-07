@@ -160,6 +160,50 @@ public class GuideRefresherTests
     }
 
     [Test]
+    public async Task TheFocusRefreshAtTriggersARefreshEarlierThanThePlanEvent()
+    {
+        nextEvent = now.AddMinutes(30);
+        snapshot.Focus.RefreshAt = now.AddMinutes(2);
+        await Activity();
+        snapshot.Revision = 2;
+        snapshot.Focus.Title = "Minions are full";
+
+        now = now.AddMinutes(1);
+        refresher.Tick().Should().BeFalse();
+        now = now.AddMinutes(2);
+        refresher.Tick().Should().BeTrue();
+        await refresher.Idle;
+
+        sent.Last().data.Should().Contain("Minions are full");
+    }
+
+    [Test]
+    public async Task APlanEventSurvivesARefreshThatTheFocusRefreshAtTriggered()
+    {
+        nextEvent = now.AddMinutes(30);
+        snapshot.Focus.RefreshAt = now.AddMinutes(2);
+        await Activity();
+        now = now.AddMinutes(3);
+        refresher.Tick().Should().BeTrue();
+        await refresher.Idle;
+
+        now = now.AddMinutes(28);
+
+        refresher.Tick().Should().BeTrue("the plan event at 30 minutes is still due");
+    }
+
+    [Test]
+    public async Task ARefreshAtThatAlreadyPassedDoesNotPullOnEveryPing()
+    {
+        snapshot.Focus.RefreshAt = now.AddMinutes(-5);
+        await Activity();
+
+        now = now.AddMinutes(2);
+
+        refresher.Tick().Should().BeFalse();
+    }
+
+    [Test]
     public async Task ARefreshNowIgnoresTheDebounce()
     {
         await Activity();

@@ -194,7 +194,7 @@ public class OptimizeCommandTests
 
     [Test]
     public async Task UnverifiedAccountsCannotWritePreferencesOrFocus([Values("skip forge forge:collect", "snooze forge forge:collect 2h",
-        "disable forge", "enable forge", "focus forge forge:collect", "unpin", "undo forge forge:collect")] string command)
+        "disable forge", "enable forge", "focus forge forge:collect", "unpin", "undo forge forge:collect", "derpy minion_collect")] string command)
     {
         socket.SessionInfo.VerifiedMc = false;
 
@@ -1409,5 +1409,140 @@ public class OptimizeCommandTests
 
         socket.Executed.Should().Equal($"/viewauction {Exact}");
         socket.AllText.Should().NotContain("Couldn't look up auctions");
+    }
+
+    private const string DerpyItem = "minion_collect:until_derpy";
+
+    private void SetupDerpyWrite(RecommendationPreferences answer, Action<RecommendationPreferenceUpdate> capture = null)
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdPreferencesKindItemIdPutAsync(Player, "minion_collect", DerpyItem,
+                It.IsAny<RecommendationPreferenceUpdate>(), 0, It.IsAny<CancellationToken>()))
+            .Callback<string, string, string, RecommendationPreferenceUpdate, int, CancellationToken>((_, _, _, body, _, _) => capture?.Invoke(body))
+            .ReturnsAsync(answer);
+    }
+
+    [Test]
+    public async Task DerpyWaitsUntilDerpyAndOffersAnUndo()
+    {
+        RecommendationPreferenceUpdate body = null;
+        var until = new DateTime(2027, 1, 11, 7, 15, 0, DateTimeKind.Utc);
+        SetupDerpyWrite(new RecommendationPreferences
+        {
+            Entries = new() { new RecommendationPreference("minion_collect", DerpyItem, false, until, DateTime.UtcNow) }
+        }, b => body = b);
+
+        await Run("derpy minion_collect");
+
+        body.Until.Should().Be("derpy");
+        body.SnoozeMinutes.Should().BeNull();
+        socket.AllText.Should().Contain("Waiting for Derpy (takes office Jan 11 07:15 UTC if elected)").And.Contain("how much to take");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl op undo minion_collect minion_collect:until_derpy");
+    }
+
+    [Test]
+    public async Task DerpyWithoutADateStillConfirms()
+    {
+        SetupDerpyWrite(new RecommendationPreferences());
+
+        await Run("derpy minion_collect");
+
+        socket.AllText.Should().Contain("Waiting for Derpy.").And.NotContain("takes office");
+    }
+
+    [Test]
+    public async Task DerpyWithoutAScheduledTermSaysSo()
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdPreferencesKindItemIdPutAsync(Player, "minion_collect", DerpyItem,
+                It.IsAny<RecommendationPreferenceUpdate>(), 0, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PlayerState.Client.Client.ApiException(409, "no term"));
+
+        await Run("derpy minion_collect");
+
+        socket.AllText.Should().Contain("No Derpy term is scheduled right now");
+        socket.AllParts.Should().NotContain(p => p.onClick != null && p.onClick.Contains("undo"));
+    }
+
+    [Test]
+    public async Task DerpyOnlyAppliesToMinionCollecting()
+    {
+        await Run("derpy forge");
+
+        socket.AllText.Should().Contain("Only minion collecting");
+        api.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task DerpyNeedsPremPlus()
+    {
+        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.PREMIUM);
+
+        await Run("derpy minion_collect");
+
+        socket.AllText.Should().Contain("premium plus");
+        api.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task MoreMenuOffersUntilDerpyOnlyWithTheAction()
+    {
+        var focus = new Recommendation
+        {
+            Kind = "minion_collect", Id = "minion_collect:all", Title = "Collect minions",
+            Actions = new() { new RecommendationAction("until_derpy", "Until Derpy", "hover") }
+        };
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Status = "ok", Focus = focus });
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(new RecommendationPlan());
+
+        await Run("more minion_collect minion_collect:all");
+        focus.Actions = null;
+        await Run("more minion_collect minion_collect:all");
+
+        socket.AllParts.Count(p => p.onClick == "/cofl op derpy minion_collect").Should().Be(1);
+    }
+
+    [Test]
+    public async Task SettingsShowTheDerpyWaitWithItsDate()
+    {
+        var until = new DateTime(2027, 1, 11, 7, 15, 0, DateTimeKind.Utc);
+        api.Setup(a => a.RecommendationPlayerPlayerIdPreferencesGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RecommendationPreferences
+            {
+                Entries = new() { new RecommendationPreference("minion_collect", DerpyItem, false, until, DateTime.UtcNow) }
+            });
+
+        await Run("settings");
+
+        socket.AllText.Should().Contain("Waiting for Derpy until Jan 11");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl op undo minion_collect minion_collect:until_derpy");
+    }
+
+    [Test]
+    public async Task DerpyAcceptsTheKindInAnyCase()
+    {
+        SetupDerpyWrite(new RecommendationPreferences());
+
+        await Run("derpy Minion_Collect");
+
+        socket.AllText.Should().Contain("Waiting for Derpy").And.NotContain("Only minion collecting");
+    }
+
+    [Test]
+    public void HiddenEntriesFormatTheirDateWithEnglishMonthsInAnyCulture()
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+        try
+        {
+            var plan = new RecommendationPlan
+            {
+                Suppressed = new() { new SuppressedRecommendation { Kind = "kat", ItemId = "kat:x", Title = "Kat", Reason = "snoozed", SnoozedUntil = new DateTime(2027, 3, 11, 7, 15, 0, DateTimeKind.Utc) } }
+            };
+
+            var text = string.Concat(OptimizePlanView.BuildPlan(DialogBuilder.New, plan, d => d.ToString()).Build().Select(p => p.text));
+
+            text.Should().Contain("until Mar 11 07:15 UTC");
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = previous; }
     }
 }

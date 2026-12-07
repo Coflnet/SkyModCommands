@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using Coflnet.Sky.ModCommands.Dialogs;
@@ -59,9 +60,22 @@ public static class OptimizePlanView
         if (active.Count == 0)
             db.MsgLine("§7Nothing is hidden");
         foreach (var entry in active)
-            UndoLine(db, entry.Kind, entry.ItemId, Label(entry, kindNames), entry.Disabled ? "disabled" : "snoozed", entry.SnoozedUntil);
+            SettingsLine(db, entry, kindNames);
         return db;
     }
+
+    private static void SettingsLine(DialogBuilder db, RecommendationPreference entry, IReadOnlyDictionary<string, string> kindNames)
+    {
+        if (entry.ItemId == RecommendationService.DerpyItemId && entry.SnoozedUntil != null)
+        {
+            UndoLine(db, entry.Kind, entry.ItemId, $"Waiting for Derpy until {entry.SnoozedUntil.Value.ToString("MMM d", CultureInfo.InvariantCulture)}", "snoozed", null);
+            return;
+        }
+        UndoLine(db, entry.Kind, entry.ItemId, Label(entry, kindNames), entry.Disabled ? "disabled" : "snoozed", entry.SnoozedUntil);
+    }
+
+    /// <summary>"Jan 11 07:15", always English month names.</summary>
+    public static string FormatDate(DateTime time) => time.ToString("MMM d HH:mm", CultureInfo.InvariantCulture);
 
     public static string UndoCommand(string kind, string itemId)
         => string.IsNullOrEmpty(itemId) ? $"{Command} enable {kind}" : $"{Command} undo {kind} {itemId}";
@@ -116,7 +130,7 @@ public static class OptimizePlanView
 
     private static void UndoLine(DialogBuilder db, string kind, string itemId, string title, string reason, DateTime? until)
     {
-        var suffix = until == null ? "" : $" until {until:MMM d HH:mm} UTC";
+        var suffix = until == null ? "" : $" until {FormatDate(until.Value)} UTC";
         var safe = GuideDisplayRenderer.IsSafeId(kind) && (string.IsNullOrEmpty(itemId) || GuideDisplayRenderer.IsSafeId(itemId));
         db.Msg($"§8- §7{title} §8({(reason ?? "hidden").Replace('_', ' ')}{suffix}) ");
         if (safe && reason == DefaultOffReason)

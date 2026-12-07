@@ -151,13 +151,44 @@ public static class GuideDisplayRenderer
     internal static ChatPartDto ControlRow(Recommendation focus)
     {
         var more = MoreCommand(focus.Kind, focus.Id);
-        return ChatPartDto.Row(more, RowHover,
-            new ChatPartDto { Text = "§c[Skip]", Hover = $"Hide this for {SkipMinutes} minutes", OnClick = SkipCommand(focus.Kind, focus.Id) },
-            new ChatPartDto { Text = " " },
-            new ChatPartDto { Text = $"§e[Snooze {SnoozeDuration}]", Hover = "Hide this for 2 hours", OnClick = SnoozeCommand(focus.Kind, focus.Id) },
-            new ChatPartDto { Text = " " },
-            new ChatPartDto { Text = "§7[More]", Hover = "Until tomorrow, never suggest this kind, walk me through it and more", OnClick = more });
+        var parts = new List<ChatPartDto>
+        {
+            new() { Text = "§c[Skip]", Hover = $"Hide this for {SkipMinutes} minutes", OnClick = SkipCommand(focus.Kind, focus.Id) },
+            new() { Text = " " },
+            new() { Text = $"§e[Snooze {SnoozeDuration}]", Hover = "Hide this for 2 hours", OnClick = SnoozeCommand(focus.Kind, focus.Id) },
+            new() { Text = " " }
+        };
+        var extra = ActionButton(focus);
+        if (extra != null)
+        {
+            parts.Add(extra);
+            parts.Add(new ChatPartDto { Text = " " });
+        }
+        parts.Add(new ChatPartDto { Text = "§7[More]", Hover = "Until tomorrow, never suggest this kind, walk me through it and more", OnClick = more });
+        return ChatPartDto.Row(more, RowHover, parts.ToArray());
     }
+
+    /// <summary>The first action of the server that this mod knows; unknown ids are ignored and only one button is shown.</summary>
+    internal static ChatPartDto ActionButton(Recommendation focus)
+        => (focus.Actions ?? new List<RecommendationAction>()).Select(ActionPart).FirstOrDefault(p => p != null);
+
+    private static ChatPartDto ActionPart(RecommendationAction action) => action?.Id switch
+    {
+        RecommendationService.UntilDerpyAction => ActionPart(action, "§b[Until Derpy]", "Hide this until Derpy takes office", DerpyCommand),
+        RecommendationService.ResumeCollectAction => ActionPart(action, "§a[Collect all]", "Show every minion to collect again", ResumeCollectCommand),
+        _ => null
+    };
+
+    private static ChatPartDto ActionPart(RecommendationAction action, string defaultText, string defaultHover, string command)
+        => new()
+        {
+            Text = defaultText,
+            Hover = string.IsNullOrWhiteSpace(action.Hover) ? defaultHover : action.Hover,
+            OnClick = SafeClick(command)
+        };
+
+    public static string DerpyCommand => $"{DetailCommand} derpy {RecommendationService.DerpyKind}";
+    public static string ResumeCollectCommand => $"{DetailCommand} undo {RecommendationService.DerpyKind} {RecommendationService.DerpyItemId}";
 
     /// <summary>One-off profit, coins per hour or payback; null when unknown (never 0).</summary>
     public static string ValueText(Recommendation recommendation, Func<double, string> formatPrice)
