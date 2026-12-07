@@ -202,10 +202,35 @@ public static class GuideDisplayRenderer
     {
         var range = RangeText(value);
         if (value.OneOffProfit is > 0)
-            return $" §a+{formatPrice(value.OneOffProfit.Value)}" + (range == null ? "" : $" §7for {range}") + " §7· passive";
+            return $" §a+{formatPrice(value.OneOffProfit.Value)}" + (range == null ? "" : $" §7for {range}") + $" §7· passive{AloneSuffix(value)}";
         if (value.CoinsPerHour is > 0)
-            return $" §a+{formatPrice(value.CoinsPerHour.Value)}/h §7· passive";
-        return " §7passive";
+            return $" §a+{formatPrice(value.CoinsPerHour.Value)}/h §7· passive{AloneSuffix(value)}";
+        return $" §7passive{AloneSuffix(value)}";
+    }
+
+    private static string AloneSuffix(ValueEstimate value)
+    {
+        var duration = CompactDuration(value.RunsAloneMinutes);
+        return duration == null ? "" : $", then {duration} alone";
+    }
+
+    /// <summary>"1d 4h" from a day on, "5h" from an hour on, otherwise "40m"; null when unknown or not positive.</summary>
+    public static string CompactDuration(double? minutes)
+    {
+        if (minutes is not > 0)
+            return null;
+        var total = (long)Math.Round(minutes.Value);
+        if (total >= 1440)
+            return FormatDaysAndHours(total);
+        if (total >= 60)
+            return $"{total / 60}h";
+        return $"{Math.Max(total, 1)}m";
+    }
+
+    private static string FormatDaysAndHours(long totalMinutes)
+    {
+        var hours = totalMinutes % 1440 / 60;
+        return hours == 0 ? $"{totalMinutes / 1440}d" : $"{totalMinutes / 1440}d {hours}h";
     }
 
     /// <summary>
@@ -225,8 +250,16 @@ public static class GuideDisplayRenderer
             lines.Add($"§7Your time: §b{range}§7 for starting and collecting, travel included");
         if (minutes is > 0)
             lines.Add($"§7≈ §a{formatPrice(value.OneOffProfit.Value / minutes.Value * 60)} §7per hour of your time");
-        lines.Add($"§7Runs in parallel with your other tasks while {Worker(recommendation.Kind)} works");
+        lines.Add(ParallelLine(recommendation.Kind, value));
         return lines;
+    }
+
+    private static string ParallelLine(string kind, ValueEstimate value)
+    {
+        var duration = CompactDuration(value.RunsAloneMinutes);
+        if (duration == null)
+            return $"§7Runs in parallel with your other tasks while {Worker(kind)} works";
+        return $"§7Then runs on its own for §b{duration}§7 while you do other tasks";
     }
 
     private static double? Midpoint(ValueEstimate value)

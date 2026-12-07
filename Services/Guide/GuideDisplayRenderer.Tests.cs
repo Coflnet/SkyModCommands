@@ -108,6 +108,49 @@ public class GuideDisplayRendererTests
             "§7Runs in parallel with your other tasks while Kat works");
     }
 
+    private static Recommendation KatAlone(double? aloneMinutes)
+    {
+        var kat = Kat();
+        kat.Value.RunsAloneMinutes = aloneMinutes;
+        return kat;
+    }
+
+    [TestCase(1708.0, "1d 4h")]
+    [TestCase(300.0, "5h")]
+    [TestCase(40.0, "40m")]
+    public void PassiveTitle_AppendsHowLongItRunsAlone(double minutes, string expected)
+    {
+        var title = Render(Snapshot(KatAlone(minutes))).Lines[0];
+
+        title.Text.Should().Be($"§6§lStart a Kat pet upgrade §a+4,200,000 §7for 2–3 min §7· passive, then {expected} alone");
+    }
+
+    [TestCase(null)]
+    [TestCase(0.0)]
+    public void PassiveTitle_OmitsRunsAloneWhenMissingOrNotPositive(double? minutes)
+    {
+        var title = Render(Snapshot(KatAlone(minutes))).Lines[0];
+
+        title.Text.Should().Be("§6§lStart a Kat pet upgrade §a+4,200,000 §7for 2–3 min §7· passive");
+    }
+
+    [Test]
+    public void PassiveNextTaskLine_AppendsRunsAlone()
+    {
+        var line = Render(Snapshot(Composter(), false, KatAlone(1708))).Lines.Single(l => l.Text.StartsWith("§7Next task"));
+
+        line.Text.Should().EndWith("§7· passive, then 1d 4h alone");
+    }
+
+    [Test]
+    public void PassiveDetailLines_WithRunsAlone_ReplaceTheParallelSentence()
+    {
+        var lines = GuideDisplayRenderer.PassiveDetailLines(KatAlone(1708), Format);
+
+        lines.Last().Should().Be("§7Then runs on its own for §b1d 4h§7 while you do other tasks");
+        lines.Should().NotContain(l => l.Contains("in parallel"));
+    }
+
     [Test]
     public void PassiveDetailLines_AreEmptyForActiveOrUnvaluedItems()
     {
