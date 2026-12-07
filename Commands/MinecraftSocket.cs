@@ -455,6 +455,9 @@ namespace Coflnet.Sky.Commands.MC
                     .SetTag("SId", SessionInfo.clientSessionId)
                     .SetTag("type", SessionInfo.ConnectionType);
             }
+
+            // sent without waiting for login so tab completion is complete on a fresh install
+            HelpCommand.SendCommandList(this);
         }
 
         protected NameValueCollection SetupModAdapter()

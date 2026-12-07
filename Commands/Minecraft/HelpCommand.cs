@@ -62,18 +62,22 @@ public class HelpCommand : McCommand
                             .CoflCommand<HelpCommand>(McColorCodes.AQUA + "more about verifying", "verify", "prints more help"));
     }
 
-    private static void PrintCommandHelp(MinecraftSocket socket, string arguments)
+    private static IEnumerable<IGrouping<McCommand, (string Key, McCommand Command, string description)>> GetPublicCommands()
     {
-        var pageSize = 10;
-        if (int.TryParse(arguments.Split(' ').LastOrDefault(), out var page))
-            page--;
         var list = MinecraftSocket.Commands.Where(c => c.Value.IsPublic).ToList();
-        var withDescription = list.Select(c =>
+        return list.Select(c =>
         {
             var description = c.Value.GetType().GetCustomAttributes(typeof(CommandDescriptionAttribute), true).FirstOrDefault() as CommandDescriptionAttribute;
             return (c.Key, Command: c.Value, description: description?.Description ?? "no help yet");
         }).GroupBy(c => c.Command);
-        var allUpdate = Response.Create("commandUpdate", withDescription.ToDictionary(g => g.Key.Slug,
+    }
+
+    /// <summary>
+    /// Sends all public commands to the mod, which uses them for tab completion
+    /// </summary>
+    public static void SendCommandList(MinecraftSocket socket)
+    {
+        var allUpdate = Response.Create("commandUpdate", GetPublicCommands().ToDictionary(g => g.Key.Slug,
             g => g.Select(i => i.description).First()
         ));
         allUpdate.type = "commandUpdate";
@@ -83,6 +87,15 @@ public class HelpCommand : McCommand
             allUpdate.data = colorPattern.Replace(allUpdate.data, "");
         }
         socket.Send(allUpdate);
+    }
+
+    private static void PrintCommandHelp(MinecraftSocket socket, string arguments)
+    {
+        var pageSize = 10;
+        if (int.TryParse(arguments.Split(' ').LastOrDefault(), out var page))
+            page--;
+        SendCommandList(socket);
+        var withDescription = GetPublicCommands();
         var toDisplay = withDescription.Skip(page * pageSize).Take(pageSize);
         var pageToNavigateTo = page + 2;
         if (pageToNavigateTo > withDescription.Count() / pageSize + 1)
