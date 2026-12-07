@@ -28,6 +28,7 @@ public class GuideRefresher
     private readonly Func<bool> isActive;
     private readonly Func<DateTime> clock;
     private readonly ILogger logger;
+    private readonly GuideHighlights highlights;
     private readonly SemaphoreSlim running = new(1, 1);
     private DateTime lastStartedAt;
     // lastPlanAt, nextEventAt and refinements are read and written by the refresh runs, the plan continuation and the ping: only under sync
@@ -53,6 +54,7 @@ public class GuideRefresher
         this.service = service;
         this.isActive = isActive;
         this.clock = clock ?? (() => DateTime.UtcNow);
+        highlights = new GuideHighlights(socket, this.clock);
         this.logger = logger ?? NullLogger.Instance;
     }
 
@@ -263,11 +265,15 @@ public class GuideRefresher
         var dto = GuideDisplayRenderer.Render(snapshot, socket.FormatPrice, exhausted);
         var hash = GuideDisplayRenderer.Hash(dto);
         if (snapshot.Revision == lastRevision && hash == lastHash)
+        {
+            highlights.Update(snapshot, slot.IsShowingAdvisor);
             return;
+        }
         LastFocus = snapshot;
         lastRevision = snapshot.Revision;
         lastHash = hash;
         slot.SetAdvisor(dto, GuideDisplayRenderer.Summary(snapshot, socket.FormatPrice, exhausted));
+        highlights.Update(snapshot, slot.IsShowingAdvisor);
     }
 
     /// <summary>

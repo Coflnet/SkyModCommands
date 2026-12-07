@@ -228,6 +228,38 @@ public class GuideDisplayRendererTests
     }
 
     [Test]
+    public void ScanWithoutKnownTotal_ShowsHowManyWereOpened()
+    {
+        var focus = Composter();
+        focus.Type = "scan";
+        focus.Steps[0].Status = "done";
+        focus.Steps[1].Done = 7;
+
+        Render(Snapshot(focus)).Lines[1].Text.Should().Be("§eNow: §fOpen the composter §7(7 opened)");
+    }
+
+    [Test]
+    public void ScanWithNothingOpenedYet_ShowsNoCount()
+    {
+        var focus = Composter();
+        focus.Type = "scan";
+        focus.Steps[0].Status = "done";
+        focus.Steps[1].Done = 0;
+
+        Render(Snapshot(focus)).Lines[1].Text.Should().Be("§eNow: §fOpen the composter");
+    }
+
+    [Test]
+    public void NonScanStepWithoutTotal_ShowsNoCount()
+    {
+        var focus = Composter();
+        focus.Steps[0].Status = "done";
+        focus.Steps[1].Done = 7;
+
+        Render(Snapshot(focus)).Lines[1].Text.Should().Be("§eNow: §fOpen the composter");
+    }
+
+    [Test]
     public void ActiveTaskShowsItsLiveStatusAsNow()
     {
         var focus = Composter(null, null);

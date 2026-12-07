@@ -543,4 +543,71 @@ public class GuideSlotTests
 
         store.Saves.Should().Be(0);
     }
+
+    private GuideSlot NewSlot(IGuideSourceStore source)
+    {
+        var socket = new Mock<IMinecraftSocket>();
+        socket.SetupGet(x => x.Version).Returns("2.0.0");
+        return new GuideSlot(socket.Object, () => enabled, source, () => now);
+    }
+
+    [Test]
+    public void IsShowingAdvisor_DefaultSourceWithoutGoalDisplay_IsTrue()
+    {
+        var fresh = NewSlot(null);
+        fresh.SetAdvisor(Advisor(), "x");
+
+        fresh.Source.Should().Be(GuideSource.Goals);
+        fresh.IsShowingAdvisor.Should().BeTrue("ChoosePayload shows the advisor when there are no goals");
+    }
+
+    [Test]
+    public void IsShowingAdvisor_GoalsSourceWithGoalDisplay_IsFalse()
+    {
+        var fresh = NewSlot(null);
+        fresh.OnGoalDisplay(Goals());
+        fresh.SetAdvisor(Advisor(), "x");
+
+        fresh.IsShowingAdvisor.Should().BeFalse();
+    }
+
+    [Test]
+    public void IsShowingAdvisor_ExpiredAdvisor_IsFalse()
+    {
+        var fresh = NewSlot(null);
+        fresh.SetAdvisor(Advisor(), "x");
+        now += GuideSlot.AdvisorMaxAge + TimeSpan.FromSeconds(1);
+
+        fresh.IsShowingAdvisor.Should().BeFalse();
+    }
+
+    [Test]
+    public void IsShowingAdvisor_SourceNotLoadedYet_IsFalse()
+    {
+        var pending = new FakeStore { Pending = new TaskCompletionSource<GuideSource?>() };
+        var fresh = NewSlot(pending);
+        _ = fresh.EnsureSourceLoaded();
+        fresh.SetAdvisor(Advisor(), "x");
+
+        fresh.IsShowingAdvisor.Should().BeFalse();
+    }
+
+    [Test]
+    public void IsShowingAdvisor_AdvisorSourceWithGoalDisplay_IsTrue()
+    {
+        slot.OnGoalDisplay(Goals());
+        slot.SetAdvisor(Advisor(), "x");
+
+        slot.Source.Should().Be(GuideSource.Advisor);
+        slot.IsShowingAdvisor.Should().BeTrue();
+    }
+
+    [Test]
+    public void IsShowingAdvisor_Disabled_IsFalse()
+    {
+        slot.SetAdvisor(Advisor(), "x");
+        enabled = false;
+
+        slot.IsShowingAdvisor.Should().BeFalse();
+    }
 }

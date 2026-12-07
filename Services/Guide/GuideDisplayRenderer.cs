@@ -82,6 +82,9 @@ public static class GuideDisplayRenderer
         return value == null ? snapshot.Focus.Title : $"{snapshot.Focus.Title} {value}";
     }
 
+    /// <summary>Value of <c>Recommendation.Type</c> for a scan.</summary>
+    public const string ScanType = "scan";
+
     public static string Hash(InfoDisplayDto display) => Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(display))));
 
     internal static ChatPartDto IdleLine(FocusSnapshot snapshot, bool retriesExhausted = false)
@@ -120,7 +123,7 @@ public static class GuideDisplayRenderer
             return NowPart(focus.LiveStatus, FirstOpenStep(focus)?.OnClick ?? focus.OnClick);
         var step = FirstOpenStep(focus);
         if (step != null)
-            return NowPart($"{step.Text}{Progress(step)}", step.OnClick);
+            return NowPart($"{step.Text}{Progress(focus, step)}", step.OnClick);
         if (focus.Steps?.Count > 0)
             return NowPart("All steps are done", null);
         return NowPart(focus.Title, focus.OnClick);
@@ -339,8 +342,13 @@ public static class GuideDisplayRenderer
         };
     }
 
-    private static string Progress(GuideStep step)
-        => step.Done != null && step.Total != null ? $" §7({step.Done}/{step.Total})" : "";
+    /// <summary>"(18/22)"; a scan whose total is unknown (no tab reading of the placed minions) shows "(18 opened)".</summary>
+    private static string Progress(Recommendation focus, GuideStep step)
+    {
+        if (step.Done != null && step.Total != null)
+            return $" §7({step.Done}/{step.Total})";
+        return focus.Type == ScanType && step.Done is > 0 ? $" §7({step.Done} opened)" : "";
+    }
 
     private static IEnumerable<GuideStep> OpenSteps(Recommendation focus)
         => (focus.Steps ?? new List<GuideStep>()).Where(s => s.Status != "done");

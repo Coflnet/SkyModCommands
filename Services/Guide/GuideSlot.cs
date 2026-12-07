@@ -66,6 +66,15 @@ public class GuideSlot
     /// <summary>Goals until the user chose otherwise: that is what goal users saw before the advisor existed.</summary>
     public GuideSource Source { get; private set; } = GuideSource.Goals;
     public bool HasGoals { get { lock (sync) return goalDisplay != null; } }
+    /// <summary>The advisor display is what the slot shows now (see <see cref="AdvisorIsChosen"/>).</summary>
+    public bool IsShowingAdvisor
+    {
+        get
+        {
+            lock (sync)
+                return AdvisorIsChosen();
+        }
+    }
     public bool HasAdvisor { get { lock (sync) return advisorDisplay != null; } }
 
     /// <summary>
@@ -339,12 +348,28 @@ public class GuideSlot
     /// <summary>Does not change the source, a decision that is not saved would be lost on the next login.</summary>
     private string ChoosePayload()
     {
-        if (advisorDisplay != null && clock() - advisorFreshAt > AdvisorMaxAge)
+        if (AdvisorIsChosen())
+            return Response.Create("infoDisplay", advisorDisplay).data;
+        if (advisorDisplay != null && AdvisorExpired())
             return goalDisplay == null ? null : Response.Create("infoDisplay", goalDisplay.ToObject<InfoDisplay>()).data;
         if (Source == GuideSource.Goals && goalDisplay != null)
             return Response.Create("infoDisplay", WithAdvisorLine(goalDisplay)).data;
-        return advisorDisplay == null ? null : Response.Create("infoDisplay", advisorDisplay).data;
+        return null;
     }
+
+    /// <summary>
+    /// The slot shows the advisor: shown at all (supported, enabled, source loaded), an advisor display that has not expired, and
+    /// not the goals while there is a goal display (the default source is goals, but without a goal the advisor fills the slot).
+    /// Must run under <see cref="sync"/>.
+    /// </summary>
+    private bool AdvisorIsChosen()
+    {
+        if (!BazaarOrderDisplay.Supports(socket) || !isEnabled() || !sourceReady || advisorDisplay == null || AdvisorExpired())
+            return false;
+        return !(Source == GuideSource.Goals && goalDisplay != null);
+    }
+
+    private bool AdvisorExpired() => clock() - advisorFreshAt > AdvisorMaxAge;
 
     /// <summary>The goal display exactly as SkyApi sent it: no dedup, nothing cached, so SkyApi's re-push is the only refresh.</summary>
     private void Forward(JObject display)
