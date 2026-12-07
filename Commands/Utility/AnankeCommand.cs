@@ -19,7 +19,7 @@ public class AnankeCommand : ReadOnlyListCommand<AnankeCommand.Element>
     // Progress granted per feather, they only work on the experimentation table
     private static Dictionary<string, double> progressPerFeather = new()
     {
-        { "Experimentation Table", 100_000 }
+        { "Experimentation Table", 150_000 }
     };
 
     // Map items to their RNG meter types and experience requirements
