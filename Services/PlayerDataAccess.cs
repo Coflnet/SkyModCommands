@@ -56,7 +56,7 @@ public class PlayerDataAccess
         if (await CanReadOwn(socket))
             return;
         throw new CoflnetException("not_verified",
-            $"This minecraft account is verified by a SkyCofl user. Please login and verify it with {McColorCodes.AQUA}/cofl verify{McColorCodes.WHITE} to see its data.");
+            $"Could not confirm that you may see the data of this minecraft account. If it is yours, please login and verify it with {McColorCodes.AQUA}/cofl verify{McColorCodes.WHITE} and try again.");
     }
 
     /// <summary>
@@ -92,17 +92,9 @@ public class PlayerDataAccess
     {
         if (verifiedCache.TryGetValue(uuid, out bool verified))
             return verified;
-        McConnect.Model.User user;
-        try
-        {
-            // only returns a user if a verified link to the account exists
-            user = await connectApi.ConnectMinecraftMcUuidGetAsync(uuid);
-        }
-        catch (McConnect.Client.ApiException e) when (e.ErrorCode == 404)
-        {
-            user = null;
-        }
-        // other errors propagate and deny access
+        // only returns a user if a verified link to the account exists, nobody verified is an empty 204
+        // every error (also 404, the route doesn't produce it) propagates and denies access
+        var user = await connectApi.ConnectMinecraftMcUuidGetAsync(uuid);
         verified = user != null && (!string.IsNullOrEmpty(user.ExternalId) || user.Accounts?.Count > 0);
         verifiedCache.Set(uuid, verified, new MemoryCacheEntryOptions()
         {

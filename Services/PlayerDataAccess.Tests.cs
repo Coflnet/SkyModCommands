@@ -66,11 +66,12 @@ public class PlayerDataAccessTests
     }
 
     [Test]
-    public async Task NotFoundCountsAsNotVerified()
+    public async Task NotFoundDenies()
     {
+        // the route answers "nobody verified" with an empty 204, a 404 means broken routing
         connectApi.Setup(c => c.ConnectMinecraftMcUuidGetAsync(VictimUuid, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new McConnect.Client.ApiException(404, "not found"));
-        Assert.That(await access.CanReadOwn(socket.Object), Is.True);
+        Assert.That(await access.CanReadOwn(socket.Object), Is.False);
     }
 
     [Test]

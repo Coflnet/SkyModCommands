@@ -70,6 +70,7 @@ namespace Coflnet.Sky.Commands.MC
                     var connected = await socket.GetService<McAccountService>().ConnectAccount(userId, mcUuid);
                     if (connected.IsConnected)
                         return;
+                    SessionInfo.VerifiedMc = false;
                     accountInfo.McIds.Remove(mcUuid);
                     await socket.sessionLifesycle.AccountInfo.Update(accountInfo);
                     using var failSpan = socket.CreateActivity("verifyFail", ConSpan);

@@ -7,6 +7,7 @@ using Coflnet.Sky.Crafts.Client.Api;
 using Coflnet.Sky.Crafts.Client.Model;
 using Coflnet.Sky.Items.Client.Api;
 using Coflnet.Sky.ModCommands.Dialogs;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -72,18 +73,26 @@ public class CraftsCommand : ReadOnlyListCommand<ProfitableCraft>
         var profileApi = socket.GetService<IProfileClient>();
         var craftsTask = NewMethod(craftApi);
         IOrderedEnumerable<ProfitableCraft> filtered;
-        try
+        // filtering by unlocked recipes reads the players skills from player state
+        if (!await socket.GetService<PlayerDataAccess>().CanReadOwn(socket))
         {
-
-            filtered = (await profileApi.FilterProfitableCrafts(craftsTask, socket.SessionInfo.McUuid, "current"))
-                    .OrderByDescending(f => FlipInstance.ProfitAfterFees((long)f.SellPrice, (long)f.CraftCost) * f.Volume);
-        }
-        catch (Exception e)
-        {
-            socket.Error(e, "filtering crafts for profile");
-            socket.Dialog(db => db.MsgLine($"Error while filtering crafts: {e.Message}").MsgLine("Showing unfiltered crafts, consider creating a report about this"));
             var crafts = await craftsTask;
             filtered = crafts.OrderByDescending(f => FlipInstance.ProfitAfterFees((long)f.SellPrice, (long)f.CraftCost) * f.Volume);
+        }
+        else
+        {
+            try
+            {
+                filtered = (await profileApi.FilterProfitableCrafts(craftsTask, socket.SessionInfo.McUuid, "current"))
+                        .OrderByDescending(f => FlipInstance.ProfitAfterFees((long)f.SellPrice, (long)f.CraftCost) * f.Volume);
+            }
+            catch (Exception e)
+            {
+                socket.Error(e, "filtering crafts for profile");
+                socket.Dialog(db => db.MsgLine($"Error while filtering crafts: {e.Message}").MsgLine("Showing unfiltered crafts, consider creating a report about this"));
+                var crafts = await craftsTask;
+                filtered = crafts.OrderByDescending(f => FlipInstance.ProfitAfterFees((long)f.SellPrice, (long)f.CraftCost) * f.Volume);
+            }
         }
 
         if (OnBazaar.Count == 0)

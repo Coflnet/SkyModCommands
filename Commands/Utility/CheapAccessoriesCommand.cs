@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.ModCommands.Dialogs;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -26,6 +27,7 @@ public class CheapAccessoriesCommand : ReadOnlyListCommand<CheapAccessory>
 
     protected override async Task<IEnumerable<CheapAccessory>> GetElements(MinecraftSocket socket, string val)
     {
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var service = socket.GetService<IAccessoryService>();
         var owned = await service.GetOwnedAccessories(socket.SessionInfo.McUuid, socket.SessionInfo.ProfileId);
         SendOwnedSummary(socket, owned);

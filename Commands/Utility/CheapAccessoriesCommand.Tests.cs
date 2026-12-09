@@ -172,6 +172,12 @@ public class CheapAccessoriesCommandTests
     {
         public List<object> Services { get; } = new();
         public List<string> Messages { get; } = new();
+        public CaptureSocket()
+        {
+            // the owner, verified for the account they connected as
+            SessionInfo.VerifiedMc = true;
+            Services.Add(new Coflnet.Sky.ModCommands.Services.PlayerDataAccess(Mock.Of<McConnect.Api.IConnectApi>()));
+        }
         public override T GetService<T>() => Services.OfType<T>().FirstOrDefault() ?? Mock.Of<T>();
         public override void Dialog(Func<SocketDialogBuilder, DialogBuilder> creation)
         {
