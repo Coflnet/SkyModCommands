@@ -11,6 +11,7 @@ using Coflnet.Sky.PlayerState.Client.Api;
 using System;
 using System.Collections.Generic;
 using IBazaarApi = Coflnet.Sky.Bazaar.Client.Api.IBazaarApi;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -46,7 +47,7 @@ public class HotkeyCommand : McCommand
             socket.ExecuteCommand(marketCommand);
             return;
         }
-        var inventoryTask = socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName);
+        var inventoryTask = LoadLastChest(socket);
         if (parts[0] == "craftbreakdown")
         {
             int itemIndex = await GetItemIndex(auction, inventoryTask);
@@ -111,6 +112,14 @@ public class HotkeyCommand : McCommand
     public static async Task<bool> IsOnBazaar(IMinecraftSocket socket, string tag)
     {
         return await socket.GetService<Items.Client.Api.IItemsApi>().ItemItemTagGetAsync(tag) is var item && item.Flags!.Value.HasFlag(Items.Client.Model.ItemFlags.BAZAAR);
+    }
+
+    private static async Task<List<PlayerState.Client.Model.Item>> LoadLastChest(MinecraftSocket socket)
+    {
+        // the index of the item would leak what another player has in their inventory
+        if (!await socket.GetService<PlayerDataAccess>().CanReadOwn(socket))
+            return new();
+        return await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName);
     }
 
     private static async Task<int> GetItemIndex(SaveAuction auction, Task<System.Collections.Generic.List<PlayerState.Client.Model.Item>> inventoryTask)

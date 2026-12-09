@@ -26,6 +26,7 @@ public class TaskDetailsCommand : McCommand
         }
 
         // Player state is keyed by Minecraft NAME, not uuid - see TaskCommand.GetElements.
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var result = await socket.GetService<TaskService>().GetResult(socket.SessionInfo.McName, taskName);
         if (result == null)
         {

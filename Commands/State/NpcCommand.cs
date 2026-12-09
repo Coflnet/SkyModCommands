@@ -6,6 +6,7 @@ using Coflnet.Sky.Crafts.Client.Api;
 using Coflnet.Sky.Crafts.Client.Model;
 using Coflnet.Sky.ModCommands.Dialogs;
 using Coflnet.Sky.PlayerState.Client.Api;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -40,8 +41,13 @@ public class NpcCommand : ReadOnlyListCommand<Crafts.Client.Model.NpcFlip>
                     OnBazaar.Add(item.Tag);
             }
         }
-        var counter = socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLimitsGetAsync(socket.SessionInfo.McName);
+        // the flips are public, the daily counter is the players own data
+        var counter = await socket.GetService<PlayerDataAccess>().CanReadOwn(socket)
+            ? socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLimitsGetAsync(socket.SessionInfo.McName)
+            : null;
         await base.Execute(socket, args);
+        if (counter == null)
+            return;
         var counters = (await counter).NpcSold / 10;
         const double limit = 500000000.0; // 500m daily NPC sell earning limit
         var percent = counters / limit * 100.0;

@@ -8,6 +8,7 @@ using Coflnet.Sky.Bazaar.Client.Api;
 using Coflnet.Sky.ModCommands.Dialogs;
 using Coflnet.Sky.PlayerState.Client.Api;
 using Newtonsoft.Json;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -18,7 +19,10 @@ public class CheapAttribCommand : ReadOnlyListCommand<CheapAttribCommand.CheapAt
     protected override async Task<IEnumerable<CheapAttribute>> GetElements(MinecraftSocket socket, string val)
     {
         var itemNamesTask = socket.GetService<Items.Client.Api.IItemsApi>().ItemNamesGetAsync();
-        var extractedTask = socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdExtractedGetAsync(socket.SessionInfo.McName);
+        // without access the list just doesn't know which attributes are unlocked already
+        var extractedTask = await socket.GetService<PlayerDataAccess>().CanReadOwn(socket)
+            ? socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdExtractedGetAsync(socket.SessionInfo.McName)
+            : Task.FromResult<PlayerState.Client.Model.ExtractedInfo>(null);
         var bazaarPrices = (await socket.GetService<IBazaarApi>().GetAllPricesAsync()).Where(i => i.ProductId.StartsWith("SHARD_"));
         var buyPrice = bazaarPrices.ToDictionary(i => i.ProductId, i => i.BuyPrice);
         var SellPrice = bazaarPrices.ToDictionary(i => i.ProductId, i => i.SellPrice);

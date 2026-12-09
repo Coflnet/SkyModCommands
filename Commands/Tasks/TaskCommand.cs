@@ -68,6 +68,7 @@ public class TaskCommand : ReadOnlyListCommand<TaskResult>
         // SkyPlayerState's player state (skills, HOTM, purse, claimed task, ...) is keyed by
         // Minecraft NAME, not uuid - sending McUuid here used to silently return an empty state
         // instead of the player's own (see SkyPlayerState's TaskExecutionService.BuildParameters).
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var results = await socket.GetService<TaskService>().GetResults(socket.SessionInfo.McName);
         var prepared = results.Select(r => PrepareTaskResult(r, r.Name)).ToList();
         // the tier is only looked up for the unlocked view, the normal list never needs it

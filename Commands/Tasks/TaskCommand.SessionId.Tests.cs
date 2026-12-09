@@ -40,6 +40,8 @@ public class TaskCommandSessionIdTests
         var socket = new TestSocket();
         socket.SessionInfo.McName = PlayerName;
         socket.SessionInfo.McUuid = PlayerUuid;
+        socket.SessionInfo.VerifiedMc = true;
+        socket.AddService(new PlayerDataAccess(Mock.Of<McConnect.Api.IConnectApi>()));
         var taskApi = new Mock<ITaskApi>();
         socket.AddService(new TaskService(taskApi.Object, NullLogger<TaskService>.Instance));
         return (socket, taskApi);

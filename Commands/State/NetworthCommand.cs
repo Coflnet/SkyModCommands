@@ -9,6 +9,7 @@ using Newtonsoft.Json.Linq;
 using Coflnet.Sky.Core;
 using System.Collections.Generic;
 using System.Linq;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -55,6 +56,9 @@ public class NetworthCommand : ArgumentsCommand
             var chestBreakdownLocal = new List<(string name, decimal value)>();
             var chestTopItemsLocal = new List<List<Coflnet.Sky.Commands.MC.SearchCommand.ItemLocation>>();
             decimal chestTotalLocal = 0m;
+            // storage is only known for players using the mod, it is their own data
+            if (!await socket.GetService<PlayerDataAccess>().CanRead(socket, accountUuid))
+                return (0m, chestBreakdownLocal, chestTopItemsLocal);
 
             var stateApi = socket.GetService<IPlayerStateApi>();
             var sniper = socket.GetService<Shared.ISniperClient>();

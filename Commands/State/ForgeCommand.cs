@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Crafts.Client.Model;
 using Coflnet.Sky.ModCommands.Dialogs;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -46,6 +47,7 @@ public class ForgeCommand : ReadOnlyListCommand<ForgeFlip>
 
     public static async Task<IEnumerable<ForgeFlip>> GetPossibleFlips(MinecraftSocket socket)
     {
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var forgeService = socket.GetService<ForgeFlipService>();
         return await forgeService.GetForgeFlips(socket.SessionInfo.McName, socket.SessionInfo.McUuid);
     }

@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Coflnet.Sky.PlayerState.Client.Api;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -14,6 +15,7 @@ public class TradesCommand : McCommand
 
     public override async Task Execute(MinecraftSocket socket, string arguments)
     {
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var transApi = socket.GetService<ITransactionApi>();
         var transactions = await transApi.TransactionPlayerPlayerUuidGetAsync(Guid.Parse(socket.SessionInfo.McUuid), (int)TimeSpan.FromDays(2).TotalSeconds, DateTime.UtcNow);
         socket.Dialog(db => db.MsgLine($"Stored trades:")

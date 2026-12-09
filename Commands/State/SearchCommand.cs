@@ -6,6 +6,7 @@ using Coflnet.Sky.ModCommands.Dialogs;
 using Coflnet.Sky.PlayerState.Client.Api;
 using Coflnet.Sky.PlayerState.Client.Model;
 using Newtonsoft.Json;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -26,6 +27,7 @@ public class SearchCommand : ReadOnlyListCommand<SearchCommand.ItemLocation>
             socket.Dialog(db => db.Msg("Please switch islands so we can read the profile id you are on from chat"));
             return [];
         }
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var allChests = await stateApi.PlayerStatePlayerIdStorageGetAsync(Guid.Parse(socket.SessionInfo.McUuid), Guid.Empty);
         return allChests.SelectMany(c => (c.Items ?? []).Select((i, index) => new ItemLocation()
         {

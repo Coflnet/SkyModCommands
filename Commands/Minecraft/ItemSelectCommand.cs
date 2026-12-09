@@ -8,6 +8,7 @@ using Newtonsoft.Json;
 using Coflnet.Sky.Commands.Shared;
 using System;
 using System.Collections.Generic;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -17,6 +18,7 @@ public abstract class ItemSelectCommand<T> : McCommand where T : ItemSelectComma
     {
         if (socket.SessionInfo.McName == null)
             throw new CoflnetException("not logged in", "Your minecraft account could not be confirmed, please run /cofl verify");
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var inventory = await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName);
         inventory = FilterItems(inventory);
         if (args.Length > 1)
