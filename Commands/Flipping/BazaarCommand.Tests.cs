@@ -16,6 +16,7 @@ using Coflnet.Sky.PlayerState.Client.Model;
 using Moq;
 using Newtonsoft.Json;
 using NUnit.Framework;
+using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -24,6 +25,7 @@ public class BazaarCommandTests
     private Mock<IFleetApi> fleet;
     private Mock<IAccountTierManager> tier;
     private PlanSocket socket;
+    private Mock<McConnect.Api.IConnectApi> connectApi;
     private GoalList goals;
     private FleetAllocateRequest lastRequest;
     private int fleetCalls;
@@ -50,7 +52,9 @@ public class BazaarCommandTests
         tier = new Mock<IAccountTierManager>();
         tier.Setup(t => t.HasAtLeast(It.IsAny<AccountTier>())).Returns(true);
 
-        socket = new PlanSocket(new Dictionary<Type, object> { [typeof(IFleetApi)] = fleet.Object, [typeof(IItemsApi)] = items.Object });
+        connectApi = new Mock<McConnect.Api.IConnectApi>();
+        socket = new PlanSocket(new Dictionary<Type, object> { [typeof(IFleetApi)] = fleet.Object, [typeof(IItemsApi)] = items.Object,
+            [typeof(PlayerDataAccess)] = new PlayerDataAccess(connectApi.Object) });
         var lifecycle = new ModSessionLifesycle(socket)
         {
             UserId = SelfUpdatingValue<string>.CreateNoUpdate("5"),
@@ -364,6 +368,28 @@ public class BazaarCommandTests
         Assert.That(hiddenRows, Has.Count.EqualTo(2));
         Assert.That(hiddenRows.Select(r => r.hover), Has.All.Null);
         Assert.That(hiddenRows.Select(r => r.onClick), Has.All.Null);
+    }
+
+    [Test]
+    public async Task HistoryDoesNotReadClaimedAccountVerifiedBySomeoneElse()
+    {
+        // anyone can connect as the victim, the account list always contains the account connected as
+        var victim = Guid.NewGuid();
+        socket.SessionInfo.McUuid = victim.ToString("N");
+        socket.SessionInfo.MinecraftUuids.Add(victim.ToString("N"));
+        socket.Lifecycle.AccountInfo = SelfUpdatingValue<AccountInfo>.CreateNoUpdate(new AccountInfo { UserId = "5", McIds = new() });
+        connectApi.Setup(c => c.ConnectMinecraftMcUuidGetAsync(victim.ToString("N"), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McConnect.Model.User { ExternalId = "9" });
+        connectApi.Setup(c => c.ConnectUserUserIdGetAsync("5", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McConnect.Model.User { ExternalId = "5", Accounts = new() });
+        var profit = new Mock<IBazaarProfitApi>();
+        profit.Setup(p => p.BazaarProfitFlipsPlayerUuidGetAsync(It.IsAny<Guid>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CompletedBazaarFlip>());
+        socket.Services[typeof(IBazaarProfitApi)] = profit.Object;
+
+        await Run("l 3");
+
+        profit.Verify(p => p.BazaarProfitFlipsPlayerUuidGetAsync(victim, It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]

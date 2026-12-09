@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Commands.MC;
@@ -98,6 +100,35 @@ public class PlayerDataAccessTests
         LoggedInWith("7", new McAccount() { AccountUuid = VictimUuid, Verified = false },
                           new McAccount() { AccountUuid = "fedcba9876543210fedcba9876543210", Verified = true });
         Assert.That(await access.CanReadOwn(socket.Object), Is.False);
+    }
+
+    /// <summary>
+    /// "nobody verified" relies on the generated client turning McConnects empty 204 into null
+    /// and every error status into an exception, checked against the real client
+    /// </summary>
+    [TestCase(204, true)]
+    [TestCase(404, false)]
+    [TestCase(500, false)]
+    public async Task RealClientStatusHandling(int status, bool readable)
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        var serve = Task.Run(async () =>
+        {
+            var context = await listener.GetContextAsync();
+            context.Response.StatusCode = status;
+            context.Response.Close();
+            return context.Request.Url!.AbsolutePath;
+        });
+        var realAccess = new PlayerDataAccess(new McConnect.Api.ConnectApi($"http://127.0.0.1:{port}"));
+
+        Assert.That(await realAccess.CanReadOwn(socket.Object), Is.EqualTo(readable));
+        Assert.That(await serve, Is.EqualTo($"/connect/minecraft/{VictimUuid}").IgnoreCase);
     }
 
     [Test]

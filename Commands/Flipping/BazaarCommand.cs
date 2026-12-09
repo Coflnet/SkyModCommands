@@ -10,6 +10,7 @@ using Coflnet.Sky.Core;
 using Coflnet.Sky.ModCommands.Dialogs;
 using Coflnet.Sky.PlayerState.Client.Api;
 using static Coflnet.Sky.Commands.MC.BazaarCommand;
+using Coflnet.Sky.ModCommands.Services;
 namespace Coflnet.Sky.Commands.MC;
 
 [CommandDescription(
@@ -59,7 +60,10 @@ public partial class BazaarCommand : ReadOnlyListCommand<Element>
         var bazaarProfitService = socket.GetService<IBazaarProfitApi>();
 
         // gather all verified MC accounts for this user
-        var allAccounts = await socket.sessionLifesycle.GetMinecraftAccountUuids();
+        var allAccounts = (await socket.sessionLifesycle.GetMinecraftAccountUuids()).ToList();
+        // the list always contains the account connected as, which is only a claim
+        if (!await socket.GetService<PlayerDataAccess>().CanReadOwn(socket))
+            allAccounts.Remove(socket.SessionInfo.McUuid);
         IEnumerable<string> accounts;
         string who = null;
         if (parts.Length > 1 && !int.TryParse(parts[1], out _))
