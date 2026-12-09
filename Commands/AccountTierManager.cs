@@ -50,6 +50,7 @@ public class AccountTierManager : IAccountTierManager
     private DateTime lastCalculatedExpiresAt;
     public DateTime LastCalculatedExpiresAt => lastCalculatedExpiresAt;
     bool isNewConnection = false;
+    private bool minecraftSlotsMigrated;
 
     public string? DefaultAccount => activeSessions?.Value?.UseAccountTierOn;
     private bool Disposed { get; set; }
@@ -185,6 +186,7 @@ public class AccountTierManager : IAccountTierManager
             if (expires.Item2 <= DateTime.UtcNow)
                 expires = (AccountTier.NONE, DateTime.UtcNow.AddSeconds(30));
         }
+        await MigrateMinecraftSlots(access);
         IsLicense = false;
         if (activeSessions?.Value == null)
         {
@@ -322,6 +324,26 @@ public class AccountTierManager : IAccountTierManager
         }
         span.Log("none");
         return (AccountTier.NONE, DateTime.UtcNow + TimeSpan.FromMinutes(15));
+    }
+
+    // Transition: once per connection, move slots still assigned to this verified Minecraft
+    // account to the user's account. This connection keeps the slot until the next refresh.
+    private async Task MigrateMinecraftSlots(List<OwnershipAccess> access)
+    {
+        if (minecraftSlotsMigrated || !socket.SessionInfo.VerifiedMc || access.Count == 0)
+            return;
+        minecraftSlotsMigrated = true;
+        try
+        {
+            var moved = await TierSlotAccounts.MigrateMinecraftSlots(socket.GetService<ITierSlotsApi>(),
+                userId, socket.SessionInfo.McUuid, access);
+            if (moved > 0)
+                socket.Dialog(db => db.MsgLine($"{McColorCodes.GRAY}{moved} tier slot(s) for this Minecraft account now belong to your SkyCofl account. Your account tier is used on one connection at a time."));
+        }
+        catch (Exception e)
+        {
+            socket.Error(e, "Unable to move Minecraft tier slots to the account");
+        }
     }
 
     private static AccountTier GetTier(OwnershipAccess access) => access.ProductSlug switch

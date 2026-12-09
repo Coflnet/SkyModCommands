@@ -32,24 +32,31 @@ public class LicensesCommand : ListCommand<PublicLicenseWithName, List<PublicLic
             {
                 socket.Dialog(db => db.MsgLine("Your tier slots:"));
                 foreach (var slot in owned)
-                    socket.Dialog(db => db.MsgLine($"{slot.Id}: {slot.Tier} until {slot.Expires:u}, assigned to {slot.MinecraftUuid ?? slot.AssignedUserId ?? "nobody"}"));
+                    socket.Dialog(db => db.MsgLine($"{slot.Id}: {slot.Tier} until {slot.Expires:u}, assigned to {SlotTarget(socket, slot)}"));
                 var assigned = await client.ApiTierSlotsAccessGetAsync(socket.UserId, socket.SessionInfo.McUuid);
                 foreach (var slot in assigned.Where(s => !s.CanManage))
                     socket.Dialog(db => db.MsgLine($"{slot.Tier} until {slot.Expires:u}: owned and managed by another account"));
-                socket.Dialog(db => db.MsgLine("Use /cofl licenses slots <id> <Minecraft name|clear> to assign or release an owned slot."));
+                socket.Dialog(db => db.MsgLine("Use /cofl licenses slots <id> <Minecraft name|clear> to assign or release an owned slot.")
+                    .MsgLine($"{McColorCodes.GRAY}The Minecraft name finds the SkyCofl account it is verified on. The slot belongs to that account."));
                 return;
             }
             if (args.Length != 3 || !long.TryParse(args[1], out var slotId))
                 throw new CoflnetException("invalid_arguments", "Use /cofl licenses slots <id> <Minecraft name|clear>");
             var target = owned.FirstOrDefault(s => s.Id == slotId)
                 ?? throw new CoflnetException("not_owner", "Only the purchaser can manage this slot");
-            var minecraftUuid = args[2] == "clear" ? null : await socket.GetPlayerUuid(args[2]);
-            if (args[2] != "clear" && string.IsNullOrEmpty(minecraftUuid))
-                throw new CoflnetException("unknown_player", "Minecraft account not found");
+            string accountId = null;
+            if (args[2] != "clear")
+            {
+                var minecraftUuid = await socket.GetPlayerUuid(args[2]);
+                if (string.IsNullOrEmpty(minecraftUuid))
+                    throw new CoflnetException("unknown_player", "Minecraft account not found");
+                accountId = await TierSlotAccounts.FindAccount(socket, minecraftUuid)
+                    ?? throw new CoflnetException("no_account", TierSlotAccounts.NoAccountMessage(args[2]));
+            }
             await client.ApiTierSlotsOwnerOwnerIdIdAssignmentPutAsync(socket.UserId, slotId,
-                new TierSlotAssignment(minecraftUuid: minecraftUuid, varVersion: target.VarVersion));
+                new TierSlotAssignment(userId: accountId, varVersion: target.VarVersion));
             await socket.sessionLifesycle.TierManager.RefreshTier();
-            socket.Dialog(db => db.MsgLine("Slot assignment updated"));
+            socket.Dialog(db => db.MsgLine(accountId == null ? "Slot released" : $"Slot assigned to the SkyCofl account of {args[2]}"));
             return;
         }
         if (command == "default")
@@ -276,12 +283,20 @@ public class LicensesCommand : ListCommand<PublicLicenseWithName, List<PublicLic
         var uuid = await socket.GetPlayerUuid(name);
         if (string.IsNullOrEmpty(uuid))
             throw new CoflnetException("unknown_player", "Minecraft account not found");
+        // Check before charging: a slot can only go to an account that verified this Minecraft account.
+        var accountId = await TierSlotAccounts.FindAccount(socket, uuid);
+        if (accountId == null)
+        {
+            socket.Dialog(db => db.MsgLine(McColorCodes.RED + TierSlotAccounts.NoAccountMessage(name))
+                .MsgLine($"{McColorCodes.GRAY}Nothing was purchased."));
+            return;
+        }
         var slotsApi = socket.GetService<ITierSlotsApi>();
         var userApi = socket.GetService<IUserApi>();
         var owned = await slotsApi.ApiTierSlotsOwnerOwnerIdGetAsync(socket.UserId);
         var reference = $"slot-{uuid.Truncate(8)}-{product.Slug}-{socket.SessionInfo.ConnectionId.Truncate(4)}";
         var existing = product.SlotCount == 1
-            ? owned.Where(s => s.Tier == product.SlotTier && IsSameAccount(s.MinecraftUuid, uuid)).MaxBy(s => s.Expires)
+            ? owned.Where(s => s.Tier == product.SlotTier && IsSlotFor(s, accountId, uuid)).MaxBy(s => s.Expires)
             : null;
         try
         {
@@ -296,7 +311,7 @@ public class LicensesCommand : ListCommand<PublicLicenseWithName, List<PublicLic
             {
                 socket.Dialog(db => db.MsgLine($"Adding tier slot for {name}"));
                 await DoOrRetryPurchase(() => userApi.UserUserIdServicePurchaseProductSlugPostAsync(socket.UserId, product.Slug, reference, 1));
-                await AssignNewSlot(socket, slotsApi, owned, product, uuid);
+                await AssignNewSlot(socket, slotsApi, owned, product, accountId);
             }
         }
         catch (Payments.Client.Client.ApiException e)
@@ -305,7 +320,7 @@ public class LicensesCommand : ListCommand<PublicLicenseWithName, List<PublicLic
             return;
         }
         socket.Dialog(db => db.MsgLine($"Successfully purchased a {product.SlotTier} slot for {name}"));
-        if (IsSameAccount(socket.SessionInfo.McUuid, uuid))
+        if (accountId == socket.UserId)
         {
             await socket.sessionLifesycle.TierManager.RefreshTier();
             var tiername = await socket.sessionLifesycle.TierManager.GetCurrentCached();
@@ -313,7 +328,7 @@ public class LicensesCommand : ListCommand<PublicLicenseWithName, List<PublicLic
         }
     }
 
-    private static async Task AssignNewSlot(MinecraftSocket socket, ITierSlotsApi slotsApi, List<TierSlotAccess> before, PurchaseableProduct product, string uuid)
+    private static async Task AssignNewSlot(MinecraftSocket socket, ITierSlotsApi slotsApi, List<TierSlotAccess> before, PurchaseableProduct product, string accountId)
     {
         var after = await slotsApi.ApiTierSlotsOwnerOwnerIdGetAsync(socket.UserId);
         var created = after.FirstOrDefault(s => s.Tier == product.SlotTier && s.MinecraftUuid == null && s.AssignedUserId == null
@@ -324,12 +339,21 @@ public class LicensesCommand : ListCommand<PublicLicenseWithName, List<PublicLic
             return;
         }
         await slotsApi.ApiTierSlotsOwnerOwnerIdIdAssignmentPutAsync(socket.UserId, created.Id,
-            new TierSlotAssignment(minecraftUuid: uuid, varVersion: created.VarVersion));
+            new TierSlotAssignment(userId: accountId, varVersion: created.VarVersion));
     }
 
-    private static bool IsSameAccount(string a, string b)
+    /// <summary>A slot of this account, or one still assigned to the Minecraft account (transition).</summary>
+    internal static bool IsSlotFor(TierSlotAccess slot, string accountId, string minecraftUuid)
+        => (slot.MinecraftUuid == null && slot.AssignedUserId == accountId)
+            || (slot.AssignedUserId == null && TierSlotAccounts.IsSameMinecraft(slot.MinecraftUuid, minecraftUuid));
+
+    private static string SlotTarget(MinecraftSocket socket, TierSlotAccess slot)
     {
-        return a != null && b != null && a.Replace("-", "").Equals(b.Replace("-", ""), StringComparison.OrdinalIgnoreCase);
+        if (slot.MinecraftUuid != null)
+            return $"Minecraft account {slot.MinecraftUuid} (moves to its SkyCofl account on its next connect)";
+        if (slot.AssignedUserId == null)
+            return "nobody";
+        return slot.AssignedUserId == socket.UserId ? "your account" : $"account {slot.AssignedUserId}";
     }
 
     private static void ShowPurchaseError(MinecraftSocket socket, Payments.Client.Client.ApiException e)
