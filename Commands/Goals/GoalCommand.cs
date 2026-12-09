@@ -16,6 +16,7 @@ namespace Coflnet.Sky.Commands.MC;
     "/cofl goal bazaar <itemTag> <quantity> - guide a buy-order to sell-offer flip",
     "/cofl goal add <itemTag> [quantity] [sell] [forge] - track a new goal",
     "/cofl goal focus|cancel|remove|reset <id> - manage a goal",
+    "/cofl goal replan <id> - plan a goal again with current prices",
     "/cofl goal clear - remove all goals")]
 public class GoalCommand : McCommand
 {
@@ -122,8 +123,17 @@ public class GoalCommand : McCommand
             case "add":
                 await Add(socket, userId, list, parts.Skip(1).ToArray());
                 return;
+            case "replan":
+                var toReplan = FindGoal(socket, list, id);
+                if (toReplan == null)
+                    return;
+                if (parts.Length > 2 && parts[2].Equals("confirm", StringComparison.OrdinalIgnoreCase))
+                    await Replan(socket, userId, list, toReplan);
+                else
+                    AskToConfirmReplan(socket, toReplan);
+                return;
             default:
-                socket.Dialog(db => db.MsgLine($"Unknown goal command `{sub}`, use list, add, bazaar, focus, cancel, remove, reset or clear"));
+                socket.Dialog(db => db.MsgLine($"Unknown goal command `{sub}`, use list, add, bazaar, focus, cancel, remove, reset, replan or clear"));
                 return;
         }
     }
@@ -154,7 +164,7 @@ public class GoalCommand : McCommand
         }
         var bazaar = await GetBazaarTags(socket);
         var names = await GetNames(socket);
-        var planner = new GoalPlanner(socket.GetService<ICraftsApi>(), socket.GetService<IForgeApi>());
+        var planner = CreatePlanner(socket);
         var goal = await planner.Build(forge ? StepKind.Forge : StepKind.Craft, tag, quantity, sell, bazaar,
             t => names.GetValueOrDefault(t, t), "mod");
         list.Goals.Add(goal);
@@ -163,6 +173,52 @@ public class GoalCommand : McCommand
         await SaveGoals(socket, userId, list);
         socket.Dialog(db => db.MsgLine($"Tracking {goal.Title}: open your inventory to see the steps"));
     }
+
+    /// <summary>
+    /// Builds the goal again from a fresh crafts plan, for the same item, quantity, craft or forge and sell step, in place
+    /// of the old one: same id and focus, so the hud keeps showing it. Tracked step progress starts over, items in the
+    /// inventory and open buy orders still count. Bazaar flips price their orders live and have nothing to replan.
+    /// </summary>
+    private async Task Replan(MinecraftSocket socket, string userId, GoalList list, Goal goal)
+    {
+        if (goal.BazaarFlip != null || goal.Root == null || goal.RootItemTag == null)
+        {
+            socket.Dialog(db => db.MsgLine("This goal prices its orders live, there is nothing to plan again."));
+            return;
+        }
+        var sell = goal.Root.Kind == StepKind.Sell;
+        var made = sell ? goal.Root.Children.FirstOrDefault() : goal.Root;
+        var kind = made?.Kind == StepKind.Forge ? StepKind.Forge : StepKind.Craft;
+        var names = await GetNames(socket);
+        Goal fresh;
+        try
+        {
+            fresh = await CreatePlanner(socket).Build(kind, goal.RootItemTag, goal.Quantity, sell, await GetBazaarTags(socket),
+                t => names.GetValueOrDefault(t, t), goal.Source ?? "mod");
+        }
+        catch (Exception)
+        {
+            socket.Dialog(db => db.MsgLine($"Could not plan {goal.Title} again right now, your goal is unchanged. Try again in a minute."));
+            return;
+        }
+        fresh.Id = goal.Id;
+        var index = list.Goals.IndexOf(goal);
+        list.Goals[index] = fresh;
+        GuideSession.ExpectGoal(socket);
+        await SaveGoals(socket, userId, list);
+        socket.Dialog(db => db.MsgLine($"Planned {fresh.Title} again with current prices. Open your inventory to see the steps."));
+    }
+
+    private static void AskToConfirmReplan(MinecraftSocket socket, Goal goal)
+    {
+        var orders = goal.BazaarFlip == null ? "Your open bazaar orders are not cancelled. " : "";
+        socket.Dialog(db => db.Msg($"Plan {goal.Title} again with current prices? Its tracked step progress starts over, items you hold still count. {orders}")
+            .Button("Confirm replan", $"/cofl goal replan {goal.Id} confirm", "Replaces the steps of this goal with a fresh plan", McColorCodes.YELLOW));
+    }
+
+    /// <summary>The planner used by add and replan (tests replace it through the crafts api of the socket).</summary>
+    protected virtual GoalPlanner CreatePlanner(MinecraftSocket socket)
+        => new(socket.GetService<ICraftsApi>(), socket.GetService<IForgeApi>());
 
     /// <summary>The goal hud header asks before removing, a click on the hud is easily made by accident.</summary>
     private static void AskToConfirmCancel(MinecraftSocket socket, Goal goal)

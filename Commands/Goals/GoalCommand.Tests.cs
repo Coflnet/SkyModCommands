@@ -157,6 +157,94 @@ public class GoalCommandTests
         Assert.That(stored.Goals, Has.Count.EqualTo(2));
     }
 
+    private Goal SoulflowGoal(bool sell = false)
+    {
+        var craft = new GoalStep { Kind = StepKind.Craft, ItemTag = "SOULFLOW_ENGINE", Quantity = 2,
+            Children = { new GoalStep { Kind = StepKind.BuyOrder, ItemTag = "NULL_SPHERE", Quantity = 16384, UnitPrice = 3.12, OrderedAt = DateTime.UtcNow } } };
+        var goal = new Goal { Id = "s3", Title = "Soulflow Engine ×2", RootItemTag = "SOULFLOW_ENGINE", Quantity = 2, Source = "mod",
+            Root = sell ? new GoalStep { Kind = StepKind.Sell, ItemTag = "SOULFLOW_ENGINE", Quantity = 2, Children = { craft } } : craft };
+        stored.Goals.Insert(1, goal);
+        return goal;
+    }
+
+    private void FreshPlan()
+        => crafts.Setup(c => c.GetAcquisitionAsync("SOULFLOW_ENGINE", 2, true, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CraftAcquisitionPlan(itemId: "SOULFLOW_ENGINE", quantity: 2, method: "craft", purchases: new(), ingredients: new()
+            {
+                new CraftAcquisitionPlan(itemId: "NULL_OVOID", quantity: 128, method: "buy", ingredients: new(),
+                    purchases: new() { new AcquisitionFill(source: "order", quantity: 128, unitPrice: 126_558.96, cost: 16_199_546.88) })
+            }));
+
+    /// <summary>The hud warning runs replan; it only asks, the goal stays until the confirm click.</summary>
+    [Test]
+    public async Task ReplanAsksForConfirmationFirst()
+    {
+        var goal = SoulflowGoal();
+
+        await command.Execute(socket, "\"replan s3\"");
+
+        Assert.That(stored.Goals[1], Is.SameAs(goal));
+        Assert.That(socket.Parts.Single(p => p.text.Contains("Confirm replan")).onClick, Is.EqualTo("/cofl goal replan s3 confirm"));
+        crafts.Verify(c => c.GetAcquisitionAsync(It.IsAny<string>(), It.IsAny<long?>(), It.IsAny<bool?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>The fresh plan replaces the goal in place with the same id, so focus and hud stay on it.</summary>
+    [Test]
+    public async Task ReplanReplacesTheStepsInPlace()
+    {
+        SoulflowGoal();
+        stored.FocusId = "s3";
+        FreshPlan();
+
+        await command.Execute(socket, "\"replan s3 confirm\"");
+
+        var replanned = stored.Goals[1];
+        Assert.That(stored.Goals.Select(g => g.Id), Is.EqualTo(new[] { "a1", "s3", "b2" }));
+        Assert.That(stored.FocusId, Is.EqualTo("s3"));
+        Assert.That(replanned.Root.Kind, Is.EqualTo(StepKind.Craft));
+        Assert.That(replanned.Root.Children.Select(c => (c.Kind, c.ItemTag, c.Quantity)),
+            Is.EqualTo(new[] { (StepKind.BuyOrder, "NULL_OVOID", 128L) }));
+        Assert.That(replanned.Root.Children[0].OrderedAt, Is.Null);
+        Assert.That(socket.Parts.Select(p => p.text), Has.Some.Contains("Planned"));
+    }
+
+    [Test]
+    public async Task ReplanKeepsTheSellStep()
+    {
+        SoulflowGoal(sell: true);
+        FreshPlan();
+
+        await command.Execute(socket, "\"replan s3 confirm\"");
+
+        Assert.That(stored.Goals[1].Root.Kind, Is.EqualTo(StepKind.Sell));
+        Assert.That(stored.Goals[1].Root.Children.Single().Kind, Is.EqualTo(StepKind.Craft));
+    }
+
+    [Test]
+    public async Task ReplanFailureKeepsTheGoal()
+    {
+        var goal = SoulflowGoal();
+        crafts.Setup(c => c.GetAcquisitionAsync(It.IsAny<string>(), It.IsAny<long?>(), It.IsAny<bool?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Exception("crafts down"));
+
+        await command.Execute(socket, "\"replan s3 confirm\"");
+
+        Assert.That(stored.Goals[1], Is.SameAs(goal));
+        Assert.That(socket.Parts.Select(p => p.text), Has.Some.Contains("unchanged"));
+    }
+
+    [Test]
+    public async Task ReplanOfABazaarFlipHasNothingToDo()
+    {
+        await command.Execute(socket, "\"bazaar coal 64\"");
+        var flip = stored.Goals.Single(g => g.BazaarFlip != null);
+
+        await command.Execute(socket, "\"replan " + flip.Id + " confirm\"");
+
+        Assert.That(stored.Goals, Does.Contain(flip));
+        Assert.That(socket.Parts.Select(p => p.text), Has.Some.Contains("nothing to plan again"));
+    }
+
     private class TestCommand(GoalCommandTests t) : GoalCommand
     {
         protected override Task<GoalList> LoadGoals(MinecraftSocket socket, string userId) => Task.FromResult(t.stored);
