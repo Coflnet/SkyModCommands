@@ -1288,9 +1288,8 @@ namespace Coflnet.Sky.Commands.MC
 
         /// <summary>
         /// Runs the shared connection setup for both freshly opened connections and silent reconnects.
-        /// Flip activation and flipper registration happen on both so flips keep flowing, while the user
-        /// facing onboarding (hello, welcome message, region routing/redirects, tutorial) only runs for
-        /// genuinely new connections so silent reconnects stay completely quiet.
+        /// Flip activation, flipper registration and region routing happen on both, while the user
+        /// facing onboarding (hello, welcome message, tutorial) only runs for genuinely new connections.
         /// </summary>
         private async Task SetupConnection(AccountInfo info, AccountTier tier, Activity span, bool isSilentReconnect)
         {
@@ -1307,12 +1306,14 @@ namespace Coflnet.Sky.Commands.MC
             else
                 span?.AddTag("autoStart", "false");
 
-            // A silent reconnect is the same client reconnecting: it has already been welcomed and routed to
-            // its region. Sending the welcome again is spammy, and re-running region routing would redirect
-            // it, spawning a fresh connection that shows the whole welcome once more. So stop here and keep
-            // silent reconnects quiet, the onboarding below is only for genuinely new connections.
+            // A silent reconnect is the same client reconnecting: it has already been welcomed, sending the
+            // welcome again is spammy. Region routing still runs, it does nothing on the right server, but a
+            // fresh connection misdetected as a reconnect lands on eu and would otherwise never reach us.
             if (isSilentReconnect)
+            {
+                await ApplyStoredRegionRouting(info, span);
                 return;
+            }
 
             SessionInfo.SentWelcome = true;
             await SendAuthorizedHello(info);
