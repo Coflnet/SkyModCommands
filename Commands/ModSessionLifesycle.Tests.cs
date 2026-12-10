@@ -24,6 +24,19 @@ public class ModSessionLifesycleTests
 
     private TestSocket socket;
 
+    [Test]
+    public void EventHoverUsesHoverFromMessageData()
+    {
+        var withHover = JsonConvert.DeserializeObject<Coflnet.Sky.EventBroker.Client.Model.MessageContainer>(
+            """{"Message":"Item: §6Hyperion x1 showed up in trade window","Link":"https://sky.coflnet.com/item/HYPERION","Data":{"hover":"§6Hyperion\n§7Damage: §c+260"}}""");
+        var withOtherData = JsonConvert.DeserializeObject<Coflnet.Sky.EventBroker.Client.Model.MessageContainer>(
+            """{"Message":"m","Link":"https://sky.coflnet.com","Data":{"Kind":2}}""");
+
+        ModSessionLifesycle.EventHover(withHover.Data, withHover.Link).Should().Be("§6Hyperion\n§7Damage: §c+260");
+        ModSessionLifesycle.EventHover(withOtherData.Data, withOtherData.Link).Should().Be("Will click on\nhttps://sky.coflnet.com");
+        ModSessionLifesycle.EventHover(null, null).Should().Be("Has no clickable link");
+    }
+
     [TestCase(null, true)]
     [TestCase("", true)]
     [TestCase("proxy", false)]

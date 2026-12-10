@@ -996,6 +996,16 @@ namespace Coflnet.Sky.Commands.MC
             }, "accountInfo update");
         }
 
+        /// <summary>
+        /// Hover for an event broker message: a "hover" in its data (e.g. the lore of an item that showed up in a trade) or where clicking leads
+        /// </summary>
+        internal static string EventHover(object data, string link)
+        {
+            if (data is Newtonsoft.Json.Linq.JObject obj && obj["hover"] is Newtonsoft.Json.Linq.JValue { Type: Newtonsoft.Json.Linq.JTokenType.String } hover)
+                return hover.ToString();
+            return string.IsNullOrEmpty(link) ? "Has no clickable link" : $"Will click on\n{link}";
+        }
+
         private void SubSessionToEventsFor(string val)
         {
             var targetSub = SessionInfo.EventBrokerSub;
@@ -1030,7 +1040,7 @@ namespace Coflnet.Sky.Commands.MC
                     if (socket.Settings.ModSettings.PlaySoundOnOutbid)
                         socket.ModAdapter.SendSound("entity.experience_orb.pickup", 1);
                 }
-                SendMessage(COFLNET + onchange.Message, onchange.Link, string.IsNullOrEmpty(onchange.Link) ? "Has no clickable link" : $"Will click on\n{onchange.Link}");
+                SendMessage(COFLNET + onchange.Message, onchange.Link, EventHover(onchange.Data, onchange.Link));
             });
             if (val.Length != 32)
                 SessionInfo.EventBrokerUserSub = targetSub;
