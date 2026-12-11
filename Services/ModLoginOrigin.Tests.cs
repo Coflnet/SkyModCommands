@@ -26,6 +26,18 @@ public class ModLoginOriginTests
         Assert.That(ModLoginOrigin.Resolve(config, IPAddress.Parse(peer), name => name == "CF-Connecting-IP" ? header : null), Is.EqualTo(expected));
     }
 
+    [TestCase("::ffff:127.0.0.1", "192.0.2.1")]
+    [TestCase("192.0.2.2", null)]
+    public async Task OnlyTheDiscoveredGatewayMaySupplyTheCloudflareHeader(string peer, string expected)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+        {
+            ["MOD_LOGIN_CLOUDFLARE_GATEWAY_DNS"] = "localhost"
+        }).Build();
+        var address = await ModLoginOrigin.ResolveAsync(config, IPAddress.Parse(peer), name => name == "CF-Connecting-IP" ? "192.0.2.1" : null);
+        Assert.That(address, Is.EqualTo(expected));
+    }
+
     [Test]
     public async Task OnlyTheSameLoginAndIpCanSkipConfirmation()
     {

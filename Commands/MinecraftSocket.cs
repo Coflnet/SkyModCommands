@@ -61,7 +61,7 @@ namespace Coflnet.Sky.Commands.MC
         public string ClientIp => DetermineUserIp();
         public virtual string? ConnectionHost => Headers["Host"]?.Split(':')[0];
 
-        internal string? GetLoginOriginIp() => ModLoginOrigin.Resolve(
+        internal Task<string> GetLoginOriginIp() => ModLoginOrigin.ResolveAsync(
             GetService<Microsoft.Extensions.Configuration.IConfiguration>(), UserEndPoint?.Address, name => Headers[name]);
 
         private string DetermineUserIp()

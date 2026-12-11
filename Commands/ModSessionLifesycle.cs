@@ -204,8 +204,8 @@ namespace Coflnet.Sky.Commands.MC
             if (AbortIfDisposed())
                 return;
             if (UserId.Value == null)
-                await socket.TryAsyncTimes(() => ModLoginOrigin.Record(socket.GetService<SettingsService>().Con?.GetDatabase(),
-                    stringId, loginId, socket.GetLoginOriginIp()), "recording mod login origin", 1);
+                await socket.TryAsyncTimes(async () => await ModLoginOrigin.Record(socket.GetService<SettingsService>().Con?.GetDatabase(),
+                    stringId, loginId, await socket.GetLoginOriginIp()), "recording mod login origin", 1);
             _ = socket.TryAsyncTimes(() => SendLoginPromptMessage(stringId), "login prompt");
             if (MinecraftSocket.IsDevMode)
             {
