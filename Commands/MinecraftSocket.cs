@@ -61,6 +61,9 @@ namespace Coflnet.Sky.Commands.MC
         public string ClientIp => DetermineUserIp();
         public virtual string? ConnectionHost => Headers["Host"]?.Split(':')[0];
 
+        internal string? GetLoginOriginIp() => ModLoginOrigin.Resolve(
+            GetService<Microsoft.Extensions.Configuration.IConfiguration>(), UserEndPoint?.Address, name => Headers[name]);
+
         private string DetermineUserIp()
         {
             var directIp = Headers["CF-Connecting-IP"];
@@ -422,7 +425,7 @@ namespace Coflnet.Sky.Commands.MC
             NameValueCollection args = SetupModAdapter();
 
             var passedId = args["player"] ?? args["uuid"];
-            TryAsyncTimes(async () => await LoadPlayerName(passedId!), "loading PlayerName");
+            var playerLoaded = TryAsyncTimes(() => LoadPlayerName(passedId!), "loading PlayerName");
             Activity.Current?.SetTag("player", passedId);
 
             (Id, var stringId) = GetService<IdConverter>().ComputeConnectionId(passedId, SessionInfo.clientSessionId);
@@ -434,6 +437,7 @@ namespace Coflnet.Sky.Commands.MC
             {
                 try
                 {
+                    await playerLoaded;
                     await sessionLifesycle.SetupConnectionSettings(stringId);
                 }
                 catch (Exception e)

@@ -31,6 +31,7 @@ namespace Coflnet.Sky.Commands.MC
     public class ModSessionLifesycle : IDisposable, IAuthUpdate
     {
         public MinecraftSocket socket { get; private set; }
+        private readonly Guid loginId = Guid.NewGuid();
         public SessionInfo SessionInfo => socket.SessionInfo;
         public readonly string COFLNET = MinecraftSocket.COFLNET;
         public SelfUpdatingValue<FlipSettings> FlipSettings;
@@ -202,6 +203,9 @@ namespace Coflnet.Sky.Commands.MC
             ReplaceValue(ref UserId, await SelfUpdatingValue<string>.Create(stringId, "userId"));
             if (AbortIfDisposed())
                 return;
+            if (UserId.Value == null)
+                await socket.TryAsyncTimes(() => ModLoginOrigin.Record(socket.GetService<SettingsService>().Con?.GetDatabase(),
+                    stringId, loginId, socket.GetLoginOriginIp()), "recording mod login origin", 1);
             _ = socket.TryAsyncTimes(() => SendLoginPromptMessage(stringId), "login prompt");
             if (MinecraftSocket.IsDevMode)
             {
@@ -222,15 +226,13 @@ namespace Coflnet.Sky.Commands.MC
                 waitLogin.Log(GetAuthLink(stringId));
                 UserId.OnChange += (newset) => Task.Run(async () => await SubToSettings(newset));
                 await SetupSignedOutSettings(stringId);
+                await SubscribeToPlayerEvents();
             }
             else
             {
                 using var sub2SettingsSpan = socket.CreateActivity("sub2Settings", ConSpan);
                 await SubToSettings(UserId);
             }
-            if (AbortIfDisposed())
-                return;
-            SubSessionToEventsFor(SessionInfo.McUuid);
             if (AbortIfDisposed())
                 return;
 
@@ -996,14 +998,20 @@ namespace Coflnet.Sky.Commands.MC
             }, "accountInfo update");
         }
 
-        private void SubSessionToEventsFor(string val)
+        private async Task SubscribeToPlayerEvents()
         {
-            var targetSub = SessionInfo.EventBrokerSub;
-            if (val.Length != 32)
-                targetSub = SessionInfo.EventBrokerUserSub;
-            targetSub?.Unsubscribe();
+            if (disposed || SessionInfo.EventBrokerSub != null || !PlayerDataAccess.TryNormalize(SessionInfo.McUuid, out var uuid))
+                return;
+            var access = socket.GetService<PlayerDataAccess>();
+            async Task<bool> MayReceive() => !disposed && await access.CanReadOwn(socket) && !disposed;
+            if (await MayReceive())
+                SubSessionToEventsFor(uuid, MayReceive);
+        }
+
+        private void SubSessionToEventsFor(string val, Func<Task<bool>> mayReceive = null)
+        {
             Console.WriteLine("subbing to events for" + val + " from " + SessionInfo.McName);
-            targetSub = socket.GetService<EventBrokerClient>().SubEvents(val, onchange =>
+            var targetSub = socket.GetService<EventBrokerClient>().SubEvents(val, onchange =>
             {
                 if (onchange.SourceType == "bazaar" && onchange.SourceSubId == "outbid")
                 {
@@ -1031,11 +1039,12 @@ namespace Coflnet.Sky.Commands.MC
                         socket.ModAdapter.SendSound("entity.experience_orb.pickup", 1);
                 }
                 SendMessage(COFLNET + onchange.Message, onchange.Link, string.IsNullOrEmpty(onchange.Link) ? "Has no clickable link" : $"Will click on\n{onchange.Link}");
-            });
-            if (val.Length != 32)
-                SessionInfo.EventBrokerUserSub = targetSub;
-            else
-                SessionInfo.EventBrokerSub = targetSub;
+            }, mayReceive);
+            if (mayReceive == null)
+                Interlocked.Exchange(ref SessionInfo.EventBrokerUserSub, targetSub)?.Unsubscribe();
+            else if (Interlocked.CompareExchange(ref SessionInfo.EventBrokerSub, targetSub, null) != null)
+                targetSub.Unsubscribe();
+            AbortIfDisposed();
         }
 
         /// <summary>
@@ -1272,6 +1281,7 @@ namespace Coflnet.Sky.Commands.MC
                 }
 
                 await userIsVerifiedTask;
+                await SubscribeToPlayerEvents();
                 _ = socket.TryAsyncTimes(() => socket.GetService<BazaarSignalSubscriptionService>().RestoreAsync(socket),
                     "restore Bazaar orders", 2);
                 socket.Send(Response.Create("loggedIn", new { uuid = SessionInfo.McUuid, verified = SessionInfo.VerifiedMc, tier = tier.ToString() }));
@@ -1518,7 +1528,7 @@ namespace Coflnet.Sky.Commands.MC
                 ? "https://sky-commands.coflnet.com"
                 : "https://sky.coflnet.com";
 
-            return $"{authBaseUrl}/authmod?mcid={SessionInfo.McName}&conId={HttpUtility.UrlEncode(newid)}";
+            return $"{authBaseUrl}/authmod?mcid={SessionInfo.McName}&conId={HttpUtility.UrlEncode(newid)}&loginId={loginId:N}";
         }
 
         public void UpdateConnectionTier(AccountTier tier, Activity span = null)

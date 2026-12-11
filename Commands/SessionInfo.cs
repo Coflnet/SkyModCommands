@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.ModCommands.Models;
@@ -37,9 +38,9 @@ namespace Coflnet.Sky.Commands.MC
         public bool SentWelcome;
 
         [JsonIgnore]
-        public ChannelMessageQueue? EventBrokerSub { get; internal set; }
+        internal ChannelMessageQueue? EventBrokerSub;
         [JsonIgnore]
-        public ChannelMessageQueue? EventBrokerUserSub { get; internal set; }
+        internal ChannelMessageQueue? EventBrokerUserSub;
         [JsonIgnore]
         public ChannelMessageQueue? UserCommandSub { get; set; }
 
@@ -189,10 +190,8 @@ namespace Coflnet.Sky.Commands.MC
 
         public void Dispose()
         {
-            EventBrokerSub?.Unsubscribe();
-            EventBrokerUserSub?.Unsubscribe();
-            EventBrokerSub = null;
-            EventBrokerUserSub = null;
+            Interlocked.Exchange(ref EventBrokerSub, null)?.Unsubscribe();
+            Interlocked.Exchange(ref EventBrokerUserSub, null)?.Unsubscribe();
             UserCommandSub?.Unsubscribe();
             UserCommandSub = null;
         }
