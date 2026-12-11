@@ -27,7 +27,8 @@ public static class GuideDisplayRenderer
     public const string RowHover = "Click for skip, snooze and more";
     private const string RangeSeparator = "–";
 
-    private static readonly Regex SafeId = new(@"^[A-Za-z0-9_:.\- ]+$", RegexOptions.Compiled);
+    // Minion positions contain commas, and modifier upgrade paths use '>' and '|'.
+    private static readonly Regex SafeId = new(@"\A[A-Za-z0-9_:.,>| \-]+\z", RegexOptions.Compiled);
 
     /// <summary>
     /// Kind and id end up inside chat commands, so only plain characters may be used. A recommendation with
@@ -343,7 +344,7 @@ public static class GuideDisplayRenderer
     }
 
     /// <summary>"(18/22)"; a scan whose total is unknown (no tab reading of the placed minions) shows "(18 opened)".</summary>
-    private static string Progress(Recommendation focus, GuideStep step)
+    internal static string Progress(Recommendation focus, GuideStep step)
     {
         if (step.Done != null && step.Total != null)
             return $" §7({step.Done}/{step.Total})";

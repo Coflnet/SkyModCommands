@@ -205,7 +205,8 @@ public class OptimizeCommandTests
     }
 
     [Test]
-    public async Task UnverifiedAccountsCannotReadThePlan([Values("", "more forge forge:collect", "settings", "walk forge forge:collect")] string command)
+    public async Task UnverifiedAccountsCannotReadThePlan([Values("", "more forge forge:collect", "settings", "walk forge forge:collect",
+        "steps", "steps forge forge:collect")] string command)
     {
         socket.SessionInfo.VerifiedMc = false;
 
@@ -226,6 +227,73 @@ public class OptimizeCommandTests
         await Run("focus forge forge:collect");
 
         socket.AllText.Should().Contain("Forge is ready");
+    }
+
+    [Test]
+    public async Task StepsShowsTheCurrentScanProgressAndOnlyLinksUsableTools()
+    {
+        var scan = new Recommendation
+        {
+            Type = "scan", Title = "Scan your minions", LiveStatus = "Scan in progress",
+            Steps =
+            [
+                new() { Text = "Travel home", Status = "done", OnClick = "/is" },
+                new() { Text = "Open each minion", Status = "doing", Done = 3 },
+                new() { Text = "Check your setup", Status = "todo", OnClick = "/cofl minion" },
+                new() { Text = "Invalid tool", OnClick = "/is\n/cofl minion" }
+            ]
+        };
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Status = "ok", Focus = scan });
+
+        await Run("steps");
+
+        socket.AllText.Should().Contain("Scan in progress").And.Contain("Travel home").And.Contain("(3 opened)");
+        socket.AllParts.Where(p => p.onClick != null).Select(p => p.onClick).Should().Equal("/cofl minion");
+        socket.Executed.Should().BeEmpty();
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()), Times.Once);
+        api.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task AlternativeTaskStepsAndWalkUseTheFullPlanEvenWhenTheQueueHasAPreview()
+    {
+        var task = new Recommendation
+        {
+            Kind = "active_task", Id = "active_task:Mithril Mining", Title = "Mine Mithril",
+            StartAsGoal = "/cofl goal add MITHRIL",
+            Steps = [new() { Text = "Go to the mines", OnClick = "/warp mines" }]
+        };
+        var plan = new RecommendationPlan { ActiveTaskAlternatives = [task] };
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Queue = [new() { Kind = task.Kind, Id = task.Id }] });
+
+        await Run("");
+        var steps = socket.AllParts.Single(p => p.text.Contains("[Steps]")).onClick;
+        steps.Should().Be("/cofl op steps active_task active_task:Mithril Mining");
+        await Run(steps["/cofl op ".Length..]);
+
+        socket.AllParts.Should().Contain(p => p.text.Contains("Go to the mines") && p.onClick == "/warp mines");
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusPutAsync(Player, It.IsAny<FocusPin>(), 0, It.IsAny<CancellationToken>()), Times.Never);
+        await Run("walk active_task active_task:Mithril Mining");
+        socket.Executed.Should().Equal("/cofl goal add MITHRIL");
+    }
+
+    [Test]
+    public async Task OldModPinShowsTheToolFromThePinResponse()
+    {
+        socket.SetupVersion("1.0.0");
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusPutAsync(Player, It.IsAny<FocusPin>(), 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot
+            {
+                Status = "ok", Focus = new Recommendation { Title = "Buy a pet", OnClick = "/cofl op buy PET_BEE COMMON" }
+            });
+
+        await Run("focus kat kat:start");
+
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl op buy PET_BEE COMMON");
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -426,6 +494,15 @@ public class OptimizeCommandTests
         parts.Select(p => p.onClick).Should().NotContain(c => c != null && c.Contains("op me"));
         parts.Select(p => p.onClick).Should().NotContain(c => c != null && c.Contains(" undo "));
         parts.Single(p => p.text.Contains("- §7Hidden")).text.Should().Contain("hidden");
+    }
+
+    [TestCase("minion_setup", "minion_setup:replace:-12,65,4")]
+    [TestCase("upgrade_modifier", "upgrade_modifier:Mithril Mining:reforge:->auspicious|gem:rough>fine")]
+    public void PlanLinksKeepTheFullProviderItemId(string kind, string id)
+    {
+        var plan = new RecommendationPlan { Investments = [new() { Kind = kind, Id = id, Title = "Upgrade" }] };
+        var links = OptimizePlanView.BuildPlan(DialogBuilder.New, plan, d => d.ToString()).Build().Select(p => p.onClick);
+        links.Should().Contain(new[] { $"/cofl op focus {kind} {id}", $"/cofl op steps {kind} {id}" });
     }
 
     [Test]
@@ -841,7 +918,11 @@ public class OptimizeCommandTests
     public async Task APendingPlan_ShowsWhatIsReady_AndSendsTheRestWithoutARerun()
     {
         Guide.PlanRefineDelay = TimeSpan.FromMilliseconds(1);
-        var refined = new RecommendationPlan { ActiveTask = new Recommendation { Kind = "active_task", Id = "active_task:Mithril", Title = "Mine Mithril" } };
+        var refined = new RecommendationPlan
+        {
+            ActiveTask = new Recommendation { Kind = "active_task", Id = "active_task:Mithril", Title = "Mine Mithril" },
+            ActiveTaskAlternatives = [new() { Kind = "active_task", Id = "active_task:Wheat", Title = "Farm Wheat" }]
+        };
         SetupPlans(() => Task.FromResult(PendingPlan()), () => Task.FromResult(refined));
 
         await Run("");
@@ -849,7 +930,7 @@ public class OptimizeCommandTests
         var first = socket.DialogText(0);
         first.Should().Contain("Kat is done").And.Contain(OptimizePlanView.CalculatingText);
         await WaitFor(() => socket.DialogCount == 2);
-        socket.DialogText(1).Should().Contain("Mine Mithril");
+        socket.DialogText(1).Should().Contain("Mine Mithril").And.Contain("Other active tasks").And.Contain("Farm Wheat");
     }
 
     [Test]

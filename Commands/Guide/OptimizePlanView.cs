@@ -23,8 +23,7 @@ public static class OptimizePlanView
         plan ??= new RecommendationPlan();
         db.MsgLine("§6§lWhat to do next", null, "Click an entry to focus on it");
         var shown = Section(db, "Checklist", plan.Checklist, formatPrice);
-        if (plan.ActiveTask != null)
-            shown |= ActiveTaskSection(db, plan, formatPrice);
+        shown |= ActiveTaskSection(db, plan, formatPrice);
         shown |= Section(db, "Investments", plan.Investments, formatPrice);
         shown |= Section(db, "Scans", plan.Scans, formatPrice);
         var pending = GuideRefresher.IsPending(plan);
@@ -45,7 +44,7 @@ public static class OptimizePlanView
     public static DialogBuilder BuildRefined(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice)
     {
         db.MsgLine("§6§lMore for you", null, "Calculated after your plan was shown");
-        var shown = plan.ActiveTask != null && ActiveTaskSection(db, plan, formatPrice);
+        var shown = ActiveTaskSection(db, plan, formatPrice);
         shown |= Section(db, "Investments", plan.Investments, formatPrice);
         if (!shown)
             db.MsgLine("§7No active task or upgrade to add right now");
@@ -98,11 +97,15 @@ public static class OptimizePlanView
 
     private static bool ActiveTaskSection(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice)
     {
-        db.MsgLine("§eActive task");
-        ItemLine(db, plan.ActiveTask, formatPrice, "§7- ");
-        foreach (var companion in plan.Companions ?? new List<Recommendation>())
-            ItemLine(db, companion, formatPrice, "§7   + ");
-        return true;
+        if (plan.ActiveTask != null)
+        {
+            db.MsgLine("§eActive task");
+            ItemLine(db, plan.ActiveTask, formatPrice, "§7- ");
+            foreach (var companion in plan.Companions ?? new List<Recommendation>())
+                ItemLine(db, companion, formatPrice, "§7   + ");
+        }
+        var alternatives = Section(db, "Other active tasks", plan.ActiveTaskAlternatives, formatPrice);
+        return plan.ActiveTask != null || alternatives;
     }
 
     private static void ItemLine(DialogBuilder db, Recommendation item, Func<double, string> formatPrice, string prefix)
@@ -116,7 +119,32 @@ public static class OptimizePlanView
         if (detail.Count > 0)
             hover = string.Join("\n", detail) + "\n" + hover;
         var click = GuideDisplayRenderer.IsSafeTarget(item) ? GuideDisplayRenderer.FocusCommand(item.Kind, item.Id) : null;
-        db.MsgLine(text.ToString(), click, hover);
+        db.Msg(text.ToString(), click, hover);
+        if (click != null)
+            db.Msg(" §b[Steps]", $"{Command} steps {item.Kind} {item.Id}", "See the steps and tools in chat");
+        db.LineBreak();
+    }
+
+    public static DialogBuilder BuildSteps(DialogBuilder db, Recommendation item)
+    {
+        db.MsgLine($"§6§l{item.Title}", null, item.Summary);
+        if (item.Steps == null || item.Steps.Count == 0)
+        {
+            var now = GuideDisplayRenderer.NowLine(item);
+            if (string.IsNullOrWhiteSpace(item.LiveStatus) && now.OnClick == null)
+                return db.MsgLine(string.IsNullOrWhiteSpace(item.Summary) ? "§7No steps available for this recommendation" : $"§7{item.Summary}");
+            return db.MsgLine(now.Text, now.OnClick, now.Hover);
+        }
+        if (!string.IsNullOrWhiteSpace(item.LiveStatus))
+            db.MsgLine($"§e{item.LiveStatus}");
+        foreach (var step in item.Steps)
+        {
+            var marker = step.Status switch { "done" => "§a✓ §7", "doing" => "§e▶ §f", _ => "§7• §f" };
+            var command = step.Status == "done" ? null : GuideDisplayRenderer.SafeClick(step.OnClick);
+            db.MsgLine($"{marker}{step.Text}{GuideDisplayRenderer.Progress(item, step)}", command,
+                command == null ? null : $"Click to run {command}");
+        }
+        return db;
     }
 
     private static void SuppressedSection(DialogBuilder db, List<SuppressedRecommendation> suppressed)

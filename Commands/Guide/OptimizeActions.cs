@@ -62,6 +62,7 @@ public class OptimizeActions
     {
         "" => ShowPlan(),
         "focus" => Focus(args),
+        "steps" => ShowSteps(args),
         "unpin" => Unpin(),
         "skip" => Snooze(args, TimeSpan.FromMinutes(GuideDisplayRenderer.SkipMinutes)),
         "snooze" => Snooze(args, OptimizeArguments.ParseDuration(args.Duration)),
@@ -225,7 +226,41 @@ public class OptimizeActions
             return;
         var snapshot = await service.Pin(Player, args.Kind, args.ItemId);
         await Say($"§7Focused on §f{snapshot?.Focus?.Title ?? args.Kind}§7, unpin with /cofl op unpin");
+        if (!BazaarOrderDisplay.Supports(socket) && snapshot != null)
+            ShowFocusSteps(snapshot);
         await Redraw(snapshot);
+    }
+
+    private async Task ShowSteps(OptimizeArguments args)
+    {
+        if (args.Kind.Length == 0)
+        {
+            ShowFocusSteps(await service.GetFocus(Player));
+            return;
+        }
+        if (args.ItemId.Length == 0)
+        {
+            await Say("§cUse /cofl op steps for your current task, or select [Steps] in the plan");
+            return;
+        }
+        var item = await FindForDetails(args);
+        if (item == null)
+        {
+            await Say("§7That recommendation is unavailable. Run /cofl op for the latest plan.");
+            return;
+        }
+        socket.Dialog(db => OptimizePlanView.BuildSteps(db, item));
+    }
+
+    private void ShowFocusSteps(FocusSnapshot snapshot)
+    {
+        if (snapshot is { Status: "ok", Focus: not null })
+            socket.Dialog(db => OptimizePlanView.BuildSteps(db, snapshot.Focus));
+        else
+        {
+            var line = GuideDisplayRenderer.IdleLine(snapshot);
+            socket.Dialog(db => db.MsgLine(line.Text, line.OnClick, line.Hover));
+        }
     }
 
     private async Task Unpin()
@@ -347,7 +382,8 @@ public class OptimizeActions
         var kindName = KindName(args.Kind);
         await Task.WhenAll(focus, plan, kindName);
         var (focusResult, planResult, name) = (await focus, await plan, await kindName);
-        var found = Find(focusResult, planResult, args);
+        var found = Find(focusResult, planResult, args)
+            ?? focusResult?.Queue?.FirstOrDefault(item => item?.Id == args.ItemId && item.Kind == args.Kind);
         socket.Dialog(db => MoreMenu(db, args, name, found, focusResult, planResult?.Suppressed?.Count ?? 0));
     }
 
@@ -358,6 +394,8 @@ public class OptimizeActions
         db.MsgLine($"§6{found?.Title ?? args.ItemId}");
         foreach (var line in GuideDisplayRenderer.PassiveDetailLines(found, socket.FormatPrice))
             db.MsgLine(line);
+        if (GuideDisplayRenderer.IsSafeTarget(found))
+            Button(db, "Steps", $"steps {target}", "See the steps and tools in chat", "§b");
         Button(db, "Until tomorrow", $"snooze {target} 1d", "Hide this for 24 hours", "§e");
         Button(db, $"Never suggest {kindName}", $"disable {args.Kind}", "Turn this kind off, undo it in /cofl op settings", "§c");
         if (found?.Actions?.Any(a => a?.Id == RecommendationService.UntilDerpyAction) == true)
@@ -379,8 +417,7 @@ public class OptimizeActions
 
     private async Task Walk(OptimizeArguments args)
     {
-        var focus = await service.GetFocus(Player);
-        var found = Find(focus, null, args) ?? Find(focus, await service.GetPlan(Player), args);
+        var found = await FindForDetails(args);
         var command = found?.StartAsGoal;
         if (command == null || !command.StartsWith(GoalCommandPrefix, StringComparison.Ordinal))
         {
@@ -544,18 +581,24 @@ public class OptimizeActions
         await Redraw();
     }
 
+    // Queue entries only carry a preview. Steps and walk-throughs need the full recommendation.
+    private async Task<Recommendation> FindForDetails(OptimizeArguments args)
+    {
+        var focus = await service.GetFocus(Player);
+        return Find(focus, null, args) ?? Find(null, await service.GetPlan(Player), args);
+    }
+
     private static Recommendation Find(FocusSnapshot focus, RecommendationPlan plan, OptimizeArguments args)
     {
-        var all = new List<Recommendation> { focus?.Focus };
-        all.AddRange(focus?.Queue ?? new List<Recommendation>());
-        if (plan != null)
-            all.AddRange(Enumerable.Concat(Plan(plan), plan.Companions ?? new List<Recommendation>()));
-        return all.FirstOrDefault(r => r != null && r.Id == args.ItemId && r.Kind == args.Kind);
+        bool Matches(Recommendation item) => item != null && item.Id == args.ItemId && item.Kind == args.Kind;
+        if (focus?.Status == "ok" && Matches(focus.Focus))
+            return focus.Focus;
+        return plan == null ? null : Plan(plan).FirstOrDefault(Matches);
     }
 
     private static IEnumerable<Recommendation> Plan(RecommendationPlan plan)
         => new[] { plan.ActiveTask }.Concat(plan.Checklist ?? new()).Concat(plan.ActiveTaskAlternatives ?? new())
-            .Concat(plan.Investments ?? new()).Concat(plan.Scans ?? new());
+            .Concat(plan.Investments ?? new()).Concat(plan.Scans ?? new()).Concat(plan.Companions ?? new());
 
     private bool CanChange()
     {

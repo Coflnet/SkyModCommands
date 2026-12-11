@@ -452,7 +452,7 @@ public class GuideDisplayRendererTests
         a.Should().Be(GuideDisplayRenderer.Hash(Render(Snapshot(Composter()))));
     }
 
-    [TestCase("composter:collect;/warp"), TestCase("a\nb"), TestCase("")]
+    [TestCase("composter:collect;/warp"), TestCase("a\nb"), TestCase("composter:collect\n"), TestCase("")]
     public void UnsafeIdsGetNoControlRowAndNoFocusClick(string badId)
     {
         var focus = Composter();
