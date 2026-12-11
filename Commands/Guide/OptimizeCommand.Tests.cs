@@ -382,14 +382,15 @@ public class OptimizeCommandTests
         socket.Executed.Should().Equal("/cofl goal add HYPERION");
     }
 
-    [Test]
-    public async Task WalkRefusesCommandsThatAreNotGoalCommands()
+    [TestCase("/cofl set x")]
+    [TestCase("/cofl goal add X\n/cofl goal add Y")]
+    public async Task WalkOnlyRunsASingleGoalCommand(string command)
     {
         api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FocusSnapshot
             {
                 Status = "ok",
-                Focus = new Recommendation { Kind = "forge", Id = "forge:collect", Title = "Forge", StartAsGoal = "/cofl set x" }
+                Focus = new Recommendation { Kind = "forge", Id = "forge:collect", Title = "Forge", StartAsGoal = command }
             });
 
         await Run("walk forge forge:collect");

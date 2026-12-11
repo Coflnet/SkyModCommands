@@ -201,7 +201,9 @@ public static class GuideDisplayRenderer
         if (value == null)
             return null;
         if (recommendation.Type == "investment" && value.PaybackHours is > 0)
-            return PaybackText(value.PaybackHours.Value);
+            return value.RateBasis == "active_hour"
+                ? $"payback {Minutes(value.PaybackHours.Value)}h of play"
+                : PaybackText(value.PaybackHours.Value);
         if (value.OneOffProfit is > 0)
             return "+" + formatPrice(value.OneOffProfit.Value);
         if (value.CoinsPerHour is > 0)

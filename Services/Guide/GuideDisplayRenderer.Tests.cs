@@ -185,6 +185,17 @@ public class GuideDisplayRendererTests
     }
 
     [Test]
+    public void UnlockPaybackIsShownInHoursOfPlay()
+    {
+        var unlock = new Recommendation
+        {
+            Type = "investment", Title = "Unlock Pests",
+            Value = new ValueEstimate { PaybackHours = 72, RateBasis = "active_hour" }
+        };
+        Render(Snapshot(unlock)).Lines[0].Text.Should().Contain("payback 72h of play");
+    }
+
+    [Test]
     public void CoinsPerHourAndPaybackAreFormatted()
     {
         var hourly = Composter();

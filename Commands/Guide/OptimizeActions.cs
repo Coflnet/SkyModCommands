@@ -418,7 +418,7 @@ public class OptimizeActions
     private async Task Walk(OptimizeArguments args)
     {
         var found = await FindForDetails(args);
-        var command = found?.StartAsGoal;
+        var command = GuideDisplayRenderer.SafeClick(found?.StartAsGoal);
         if (command == null || !command.StartsWith(GoalCommandPrefix, StringComparison.Ordinal))
         {
             await Say("§cThere is no guided walk-through for this one");
