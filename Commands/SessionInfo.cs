@@ -75,7 +75,8 @@ namespace Coflnet.Sky.Commands.MC
         public DateTime LastCaptchaSolve => captchaInfo.LastSolve;
         [JsonIgnore]
         public IEnumerable<string> CaptchaSolutions => captchaInfo.CurrentSolutions;
-        public long Purse { get; set; }
+        internal long? KnownPurse { get; private set; }
+        public long Purse { get => KnownPurse ?? 0; set => KnownPurse = value; }
         public long Bits { get; set; }
 
         public bool IsIronman { get; internal set; }

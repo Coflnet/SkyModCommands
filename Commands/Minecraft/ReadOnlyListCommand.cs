@@ -69,7 +69,7 @@ public abstract class ReadOnlyListCommand<T> : McCommand
 
     protected virtual DialogBuilder PrintResult(MinecraftSocket socket, string title, int page, IEnumerable<T> toDisplay, int totalPages)
     {
-        return DialogBuilder.New.MsgLine($"{title} (page {page}/{totalPages})", $"/cofl {Slug} {page + 1}", $"Click to go to next page ({page + 1})")
+        return DialogBuilder.New.MsgLine($"{title} (page {page}/{totalPages})", GetPageCommand(title, page + 1), $"Click to go to next page ({page + 1})")
         .ForEach(toDisplay, (db, elem, i) =>
         {
             if (HidetopWithoutPremium > 0 && page <= 1 && i <= HidetopWithoutPremium && !socket.sessionLifesycle.TierManager.HasAtLeast(AccountTier.STARTER_PREMIUM))
@@ -81,7 +81,7 @@ public abstract class ReadOnlyListCommand<T> : McCommand
         });
     }
 
-
+    protected virtual string GetPageCommand(string title, int page) => $"/cofl {Slug} {page}";
 
     protected virtual string NoMatchText => "No elements found";
 
