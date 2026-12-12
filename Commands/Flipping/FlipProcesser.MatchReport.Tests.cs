@@ -247,6 +247,99 @@ public class FlipProcesserMatchReportTests
         processor.ExemptInstantFlipCount.Should().Be(0);
     }
 
+    [Test]
+    public async Task ServerCopyOfALocallySentFlipLeavesOnlyTheServerCount()
+    {
+        var processor = CreateProcessor();
+        var flip = Flip();
+        flip.Auction.UId = flip.UId;
+        await processor.ProcessFlip(flip);
+
+        socket.Flips.Should().ContainSingle();
+        processor.DelayCounts.Should().Be((0, 1));
+        processor.TryDropServerDuplicate(flip.Auction.Uuid).Should().BeTrue();
+        processor.DelayCounts.Should().Be((0, 0));
+    }
+
+    [Test]
+    public async Task ServerCopyDuringLocalFairnessWaitLeavesOnlyTheServerCount()
+    {
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<DateTime>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delay = new Mock<IDelayHandler>();
+        delay.Setup(d => d.AwaitDelayForFlip(It.IsAny<FlipInstance>())).Returns(() =>
+        {
+            waiting.SetResult();
+            return release.Task;
+        });
+        var spam = new Mock<ISpamController>();
+        spam.Setup(s => s.ShouldBeSent(It.IsAny<FlipInstance>())).Returns(true);
+        var processor = new FlipProcesser(socket, spam.Object, delay.Object);
+        var flip = Flip();
+        flip.Auction.UId = flip.UId;
+        var local = processor.ProcessFlip(flip);
+
+        try
+        {
+            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            processor.TryDropServerDuplicate(flip.Auction.Uuid).Should().BeFalse();
+            processor.AddSentFlip(flip.Auction.Uuid);
+        }
+        finally
+        {
+            release.TrySetResult(DateTime.UtcNow);
+            await local;
+        }
+
+        socket.Flips.Should().BeEmpty();
+        processor.DelayCounts.Should().Be((0, 0));
+    }
+
+    [TestCase(FlipProcesser.InstantReason.Exempt, 1)]
+    [TestCase(FlipProcesser.InstantReason.LikelyBot, 2)]
+    [TestCase(FlipProcesser.InstantReason.None, 2)]
+    public void ServerDuplicateRemovesOnlyTheLocalDecisionOnce(FlipProcesser.InstantReason reason, int remainingExempt)
+    {
+        var processor = CreateProcessor();
+        var uuid = Guid.NewGuid().ToString("N");
+        processor.CountFlips(4, 2);
+        processor.TryAddSentFlip(AuctionService.Instance.GetId(uuid), reason);
+
+        processor.TryDropServerDuplicate(uuid).Should().BeTrue();
+        processor.TryDropServerDuplicate(uuid).Should().BeTrue();
+
+        processor.DelayCounts.Should().Be((remainingExempt, 3));
+    }
+
+    [Test]
+    public void ForwardedFlipsAndBedsDoNotReduceLocalCounts()
+    {
+        var processor = CreateProcessor();
+        var uuid = Guid.NewGuid().ToString("N");
+        var bed = Guid.NewGuid().ToString("N");
+        processor.CountFlips(4, 2);
+        processor.TryDropServerDuplicate(uuid).Should().BeFalse();
+        processor.AddSentFlip(uuid);
+        processor.TryAddSentFlip(AuctionService.Instance.GetId(bed), null);
+
+        processor.TryDropServerDuplicate(uuid).Should().BeTrue();
+        processor.TryDropServerDuplicate(bed).Should().BeTrue();
+
+        processor.DelayCounts.Should().Be((2, 4));
+    }
+
+    [Test]
+    public void ServerDuplicateCannotMakeCountsNegative()
+    {
+        var processor = CreateProcessor();
+        var uuid = Guid.NewGuid().ToString("N");
+        processor.TryAddSentFlip(AuctionService.Instance.GetId(uuid), FlipProcesser.InstantReason.Exempt);
+
+        processor.TryDropServerDuplicate(uuid).Should().BeTrue();
+
+        processor.DelayCounts.Should().Be((0, 0));
+    }
+
     private FlipProcesser CreateProcessor()
     {
         var delay = new Mock<IDelayHandler>();
