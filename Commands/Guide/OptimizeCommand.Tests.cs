@@ -287,7 +287,7 @@ public class OptimizeCommandTests
         api.Setup(a => a.RecommendationPlayerPlayerIdFocusPutAsync(Player, It.IsAny<FocusPin>(), 0, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FocusSnapshot
             {
-                Status = "ok", Focus = new Recommendation { Title = "Buy a pet", OnClick = "/cofl op buy PET_BEE COMMON" }
+                Pinned = true, Status = "ok", Focus = new Recommendation { Kind = "kat", Id = "kat:start", Title = "Buy a pet", OnClick = "/cofl op buy PET_BEE COMMON" }
             });
 
         await Run("focus kat kat:start");
@@ -438,6 +438,50 @@ public class OptimizeCommandTests
         parts.Select(p => p.onClick).Should().Contain(new[] { "/cofl op undo forge forge:collect", "/cofl op enable composter" });
     }
 
+    [TestCase("failed")]
+    [TestCase("timeout")]
+    [TestCase("skipped")]
+    public void MissingProviderOffersRetryInsteadOfIdle(string state)
+    {
+        var plan = new RecommendationPlan
+        {
+            ProviderStatus = [new() { State = state, Kinds = ["forge"], Error = "internal failure" }]
+        };
+        var parts = OptimizePlanView.BuildPlan(DialogBuilder.New, plan, socket.FormatPrice).Build();
+        parts.Should().Contain(p => p.onClick == "/cofl op" && p.text.Contains("Retry"));
+        string.Concat(parts.Select(p => p.text)).Should().NotContain(GuideDisplayRenderer.IdleText).And.NotContain("internal failure");
+    }
+
+    [Test]
+    public void DeliberatelyHiddenKindDoesNotReportAnOutage()
+    {
+        var plan = new RecommendationPlan
+        {
+            ProviderStatus = [new() { State = "skipped", Kinds = ["forge"] }],
+            Suppressed = [new() { Kind = "forge", Title = "Forge", Reason = "disabled" }]
+        };
+        var parts = OptimizePlanView.BuildPlan(DialogBuilder.New, plan, socket.FormatPrice).Build();
+        parts.Should().NotContain(p => p.text.Contains("Retry"));
+    }
+
+    [Test]
+    public void StepsExplainTheRecommendationAndUnverifiedRequirementsBeforeTheBuyStep()
+    {
+        var item = new Recommendation
+        {
+            Title = "Mine", Summary = "Equip your mining set first.", Affordable = false,
+            Requirements = [new() { Label = "Mining 20", Hard = true, Met = null },
+                new() { Label = "Fortune 300", Hard = false, Met = false, CurrentText = "240" },
+                new() { Label = "Combat 5", Met = true }],
+            Steps = [new() { Text = "Buy a pickaxe", OnClick = "/ahs pickaxe" }]
+        };
+        var parts = OptimizePlanView.BuildSteps(DialogBuilder.New, item).Build();
+        var text = string.Concat(parts.Select(p => p.text));
+        text.Should().Contain(item.Summary).And.Contain("purse").And.Contain("Mining 20").And.Contain("unverified")
+            .And.Contain("Recommended").And.Contain("240").And.NotContain("Combat 5");
+        text.IndexOf("Mining 20").Should().BeLessThan(text.IndexOf("Buy a pickaxe"));
+    }
+
     [Test]
     public void ParseKeepsTheItemIdAndTheDurationApart()
     {
@@ -455,15 +499,30 @@ public class OptimizeCommandTests
     [TestCase("soon"), TestCase("0m"), TestCase("91d"), TestCase(""), TestCase("-5m")]
     public void InvalidDurationsAreRejected(string text) => OptimizeArguments.ParseDuration(text).Should().BeNull();
 
+    [TestCase(true, "ok", "forge:other")]
+    [TestCase(false, "ok", "forge:collect")]
+    [TestCase(true, "unavailable", null)]
+    public async Task PinDoesNotConfirmAnUnavailableOrDifferentFocus(bool pinned, string status, string id)
+    {
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusPutAsync(Player, It.IsAny<FocusPin>(), 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Pinned = pinned, Status = status, Focus = id == null ? null : new() { Kind = "forge", Id = id } });
+
+        await Run("focus forge forge:collect");
+
+        socket.AllText.Should().NotContain("Focused on");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl op steps");
+    }
+
     [Test]
-    public async Task APinAnswerWithoutAFocusStillConfirms()
+    public async Task APinWithoutAResponseOffersAReadInsteadOfClaimingSuccess()
     {
         api.Setup(a => a.RecommendationPlayerPlayerIdFocusPutAsync(Player, It.IsAny<FocusPin>(), 0, It.IsAny<CancellationToken>()))
             .ReturnsAsync((FocusSnapshot)null);
 
         await Run("focus forge forge:collect");
 
-        socket.AllText.Should().Contain("Focused on").And.Contain("forge");
+        socket.AllText.Should().NotContain("Focused on");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl op steps");
     }
 
     [Test]
@@ -478,7 +537,7 @@ public class OptimizeCommandTests
         await Run("settings");
         await Run("");
 
-        socket.AllText.Should().Contain("Close").And.Contain("Nothing is hidden").And.Contain("Nothing worth doing right now");
+        socket.AllText.Should().Contain("Close").And.Contain("Nothing is hidden").And.Contain("plan is unavailable").And.NotContain(GuideDisplayRenderer.IdleText);
     }
 
     [Test]
@@ -497,6 +556,9 @@ public class OptimizeCommandTests
         parts.Single(p => p.text.Contains("- §7Hidden")).text.Should().Contain("hidden");
     }
 
+    [TestCase("active_task", "active_task:Piscary Fishing (Hunting)")]
+    [TestCase("active_task", "active_task:Defend Jerry's Workshop")]
+    [TestCase("minion_setup", "minion_setup:replace:COAL_GENERATOR_5#1")]
     [TestCase("minion_setup", "minion_setup:replace:-12,65,4")]
     [TestCase("upgrade_modifier", "upgrade_modifier:Mithril Mining:reforge:->auspicious|gem:rough>fine")]
     public void PlanLinksKeepTheFullProviderItemId(string kind, string id)
@@ -924,13 +986,19 @@ public class OptimizeCommandTests
             ActiveTask = new Recommendation { Kind = "active_task", Id = "active_task:Mithril", Title = "Mine Mithril" },
             ActiveTaskAlternatives = [new() { Kind = "active_task", Id = "active_task:Wheat", Title = "Farm Wheat" }]
         };
-        SetupPlans(() => Task.FromResult(PendingPlan()), () => Task.FromResult(refined));
+        var initial = PendingPlan();
+        initial.Scans = [new() { Kind = "minion", Id = "minion:scan", Title = "Check your minions" }];
+        refined.Scans = [initial.Scans[0], new() { Kind = "upgrade_stat", Id = "upgrade_stat:scan", Title = "Open your stats" }];
+        refined.Suppressed = [new() { Kind = "active_task", ItemId = "active_task:Fish", Title = "Fish", Reason = "snoozed" }];
+        SetupPlans(() => Task.FromResult(initial), () => Task.FromResult(refined));
 
         await Run("");
 
         var first = socket.DialogText(0);
         first.Should().Contain("Kat is done").And.Contain(OptimizePlanView.CalculatingText);
         await WaitFor(() => socket.DialogCount == 2);
+        socket.DialogText(1).Should().Contain("Open your stats").And.NotContain("Check your minions");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl op undo active_task active_task:Fish");
         socket.DialogText(1).Should().Contain("Mine Mithril").And.Contain("Other active tasks").And.Contain("Farm Wheat");
     }
 

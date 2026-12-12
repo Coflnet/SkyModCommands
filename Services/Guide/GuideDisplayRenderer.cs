@@ -27,8 +27,8 @@ public static class GuideDisplayRenderer
     public const string RowHover = "Click for skip, snooze and more";
     private const string RangeSeparator = "–";
 
-    // Minion positions contain commas, and modifier upgrade paths use '>' and '|'.
-    private static readonly Regex SafeId = new(@"\A[A-Za-z0-9_:.,>| \-]+\z", RegexOptions.Compiled);
+    // Task names include parentheses and apostrophes, unpositioned minions use #, upgrade paths use > and |.
+    private static readonly Regex SafeId = new(@"\A[A-Za-z0-9_:.,>|()'# \-]+\z", RegexOptions.Compiled);
 
     /// <summary>
     /// Kind and id end up inside chat commands, so only plain characters may be used. A recommendation with
@@ -93,7 +93,7 @@ public static class GuideDisplayRenderer
         if (snapshot is { Pinned: true, Status: "done" })
             return new ChatPartDto
             {
-                Text = "§aPinned item is finished §7[Unpin]",
+                Text = "§7Pinned item is no longer suggested §b[Unpin]",
                 Hover = "Click to go back to the automatic focus",
                 OnClick = $"{DetailCommand} unpin"
             };
@@ -223,16 +223,27 @@ public static class GuideDisplayRenderer
     /// </summary>
     public static string ValueSegment(Recommendation recommendation, Func<double, string> formatPrice)
     {
+        var warning = recommendation?.Affordable == false ? " §c(not affordable yet)" : "";
         if (IsPassive(recommendation))
-            return PassiveSegment(recommendation.Value, formatPrice);
+        {
+            var segment = PassiveSegment(recommendation.Value, formatPrice);
+            if (recommendation.Type == "investment" && recommendation.Value.PaybackHours is > 0)
+            {
+                var floor = recommendation.Kind == "minion_setup" && recommendation.Value.Confidence == "low";
+                segment += $" §8· §b{PaybackText(recommendation.Value.PaybackHours.Value, floor)}";
+            }
+            return segment + warning;
+        }
         var text = new StringBuilder();
         var value = ValueText(recommendation, formatPrice);
         if (value != null)
             text.Append($" §a{value}");
         var range = RangeText(recommendation?.Value);
+        if (recommendation?.Type == "active_task" && recommendation.Value?.UpfrontCost is > 0)
+            text.Append($" §8· §e~{formatPrice(recommendation.Value.UpfrontCost.Value)} gear");
         if (range != null)
             text.Append($" §8· §b{range}");
-        return text.ToString();
+        return text.Append(warning).ToString();
     }
 
     private static string PassiveSegment(ValueEstimate value, Func<double, string> formatPrice)
@@ -358,8 +369,8 @@ public static class GuideDisplayRenderer
 
     private static GuideStep FirstOpenStep(Recommendation focus) => OpenSteps(focus).FirstOrDefault();
 
-    private static string PaybackText(double hours)
-        => hours < 48 ? $"payback {Minutes(hours)}h" : $"payback {Minutes(hours / 24)}d";
+    private static string PaybackText(double hours, bool floor = false)
+        => "payback " + (floor ? "at least " : "") + (hours < 48 ? $"{Minutes(hours)}h" : $"{Minutes(hours / 24)}d");
 
     private static string Minutes(double value) => Math.Round(value, 1).ToString("0.#", CultureInfo.InvariantCulture);
 

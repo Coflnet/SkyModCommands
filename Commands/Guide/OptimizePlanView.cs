@@ -20,14 +20,15 @@ public static class OptimizePlanView
     public static DialogBuilder BuildPlan(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice,
         bool refreshing = false)
     {
-        plan ??= new RecommendationPlan();
         db.MsgLine("§6§lWhat to do next", null, "Click an entry to focus on it");
+        if (plan == null)
+            return db.MsgLine("§eYour plan is unavailable. §b[Retry]", Command);
         var shown = Section(db, "Checklist", plan.Checklist, formatPrice);
         shown |= ActiveTaskSection(db, plan, formatPrice);
         shown |= Section(db, "Investments", plan.Investments, formatPrice);
         shown |= Section(db, "Scans", plan.Scans, formatPrice);
         var pending = GuideRefresher.IsPending(plan);
-        if (!shown && !pending)
+        if (!ShowMissingAdvice(db, plan) && !shown && !pending)
             db.MsgLine(GuideDisplayRenderer.IdleText);
         if (pending)
             db.MsgLine(CalculatingText, null, "Your best active task and upgrades are still being calculated, they follow here in a few seconds");
@@ -37,19 +38,37 @@ public static class OptimizePlanView
         return db;
     }
 
+    private static bool ShowMissingAdvice(DialogBuilder db, RecommendationPlan plan)
+    {
+        // A disabled kind is deliberately skipped. A skipped visible kind has no usable data.
+        bool Visible(string kind) => plan.Suppressed?.Any(entry => entry.Kind == kind && string.IsNullOrEmpty(entry.ItemId)) != true;
+        var missing = plan.ProviderStatus?.Any(s => s.State is "failed" or "timeout"
+            || s.State == "skipped" && s.Kinds?.Any(Visible) == true);
+        if (missing != true)
+            return false;
+        db.MsgLine("§eSome advice couldn't load. §b[Retry in a minute]", Command, "Check your plan again");
+        return true;
+    }
+
     public const string RefreshingText = "§7(refreshing…)";
     public const string CalculatingText = "§7Calculating more…";
 
     /// <summary>The parts that needed the full task list, sent once the server finished them.</summary>
-    public static DialogBuilder BuildRefined(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice)
+    public static DialogBuilder BuildRefined(DialogBuilder db, RecommendationPlan plan, RecommendationPlan initial, Func<double, string> formatPrice)
     {
         db.MsgLine("§6§lMore for you", null, "Calculated after your plan was shown");
         var shown = ActiveTaskSection(db, plan, formatPrice);
-        shown |= Section(db, "Investments", plan.Investments, formatPrice);
-        if (!shown)
-            db.MsgLine("§7No active task or upgrade to add right now");
+        shown |= Section(db, "Investments", NewItems(plan.Investments, initial.Investments), formatPrice);
+        shown |= Section(db, "Scans", NewItems(plan.Scans, initial.Scans), formatPrice);
+        if (!ShowMissingAdvice(db, plan) && !shown)
+            db.MsgLine("§7No further suggestions right now");
+        var hidden = (initial.Suppressed ?? []).Take(MaxLinesPerSection).Select(i => (i.Kind, i.ItemId));
+        SuppressedSection(db, plan.Suppressed?.ExceptBy(hidden, i => (i.Kind, i.ItemId)).ToList());
         return db;
     }
+
+    private static List<Recommendation> NewItems(List<Recommendation> items, List<Recommendation> previous)
+        => items?.ExceptBy((previous ?? []).Take(MaxLinesPerSection).Select(i => (i.Kind, i.Id)), i => (i.Kind, i.Id)).ToList();
 
     public static DialogBuilder BuildSettings(DialogBuilder db, IEnumerable<RecommendationPreference> entries,
         IReadOnlyDictionary<string, string> kindNames, DateTime now)
@@ -112,13 +131,13 @@ public static class OptimizePlanView
     {
         var text = new StringBuilder($"{prefix}§f{item.Title}");
         text.Append(GuideDisplayRenderer.ValueSegment(item, formatPrice));
-        if (item.Affordable == false)
-            text.Append(" §c(not affordable yet)");
-        var hover = string.IsNullOrWhiteSpace(item.Summary) ? "Click to focus on this" : $"{item.Summary}\n§7Click to focus on this";
+        var click = GuideDisplayRenderer.IsSafeTarget(item) ? GuideDisplayRenderer.FocusCommand(item.Kind, item.Id) : null;
+        var hover = item.Summary;
+        if (click != null)
+            hover = string.IsNullOrWhiteSpace(hover) ? "Click to focus on this" : $"{hover}\n§7Click to focus on this";
         var detail = GuideDisplayRenderer.PassiveDetailLines(item, formatPrice);
         if (detail.Count > 0)
             hover = string.Join("\n", detail) + "\n" + hover;
-        var click = GuideDisplayRenderer.IsSafeTarget(item) ? GuideDisplayRenderer.FocusCommand(item.Kind, item.Id) : null;
         db.Msg(text.ToString(), click, hover);
         if (click != null)
             db.Msg(" §b[Steps]", $"{Command} steps {item.Kind} {item.Id}", "See the steps and tools in chat");
@@ -127,12 +146,26 @@ public static class OptimizePlanView
 
     public static DialogBuilder BuildSteps(DialogBuilder db, Recommendation item)
     {
-        db.MsgLine($"§6§l{item.Title}", null, item.Summary);
+        db.MsgLine($"§6§l{item.Title}");
+        var summary = !string.IsNullOrWhiteSpace(item.Summary);
+        if (summary && item.Summary != item.Title && item.Summary != item.LiveStatus)
+            db.MsgLine($"§7{item.Summary}");
+        if (item.Affordable == false)
+            db.MsgLine("§cYour purse doesn't cover this yet.");
+        foreach (var requirement in item.Requirements ?? [])
+        {
+            if (requirement.Met == true || string.IsNullOrWhiteSpace(requirement.Label))
+                continue;
+            var hint = requirement.Hard ? "Required" : "Recommended";
+            var status = requirement.Met == null ? " (unverified)"
+                : string.IsNullOrWhiteSpace(requirement.CurrentText) ? "" : $" (you have {requirement.CurrentText})";
+            db.MsgLine($"§e{hint} §f{requirement.Label}§7{status}");
+        }
         if (item.Steps == null || item.Steps.Count == 0)
         {
             var now = GuideDisplayRenderer.NowLine(item);
             if (string.IsNullOrWhiteSpace(item.LiveStatus) && now.OnClick == null)
-                return db.MsgLine(string.IsNullOrWhiteSpace(item.Summary) ? "§7No steps available for this recommendation" : $"§7{item.Summary}");
+                return summary ? db : db.MsgLine("§7No steps available for this recommendation");
             return db.MsgLine(now.Text, now.OnClick, now.Hover);
         }
         if (!string.IsNullOrWhiteSpace(item.LiveStatus))

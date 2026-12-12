@@ -127,7 +127,7 @@ public class OptimizeActions
         if (plan != null)
             guide.Refresher?.RememberPlan(plan);
         if (GuideRefresher.IsPending(plan))
-            _ = Task.Run(DeliverRefinedPlanSafely);
+            _ = Task.Run(() => DeliverRefinedPlanSafely(plan));
     }
 
     /// <summary>The rendered plan without the refreshing marker, to tell whether a follow-up adds anything.</summary>
@@ -170,11 +170,11 @@ public class OptimizeActions
         }
     }
 
-    private async Task DeliverRefinedPlanSafely()
+    private async Task DeliverRefinedPlanSafely(RecommendationPlan initial)
     {
         try
         {
-            await DeliverRefinedPlan(guide.Refresher.Stopping);
+            await DeliverRefinedPlan(initial, guide.Refresher.Stopping);
         }
         catch (OperationCanceledException)
         {
@@ -187,7 +187,7 @@ public class OptimizeActions
     }
 
     /// <summary>Reads the plan every <see cref="GuideSession.PlanRefineDelay"/> until it is complete, then sends the rest.</summary>
-    private async Task DeliverRefinedPlan(CancellationToken stopping)
+    private async Task DeliverRefinedPlan(RecommendationPlan initial, CancellationToken stopping)
     {
         for (var attempt = 0; attempt < guide.PlanRefineAttempts; attempt++)
         {
@@ -197,7 +197,7 @@ public class OptimizeActions
             var plan = await ReadPlanQuietly();
             if (plan == null || GuideRefresher.IsPending(plan))
                 continue;
-            socket.Dialog(db => OptimizePlanView.BuildRefined(db, plan, socket.FormatPrice));
+            socket.Dialog(db => OptimizePlanView.BuildRefined(db, plan, initial, socket.FormatPrice));
             await guide.Refresher.RefreshNow();
             return;
         }
@@ -225,8 +225,16 @@ public class OptimizeActions
         if (!CanChange() || !HasKind(args))
             return;
         var snapshot = await service.Pin(Player, args.Kind, args.ItemId);
-        await Say($"§7Focused on §f{snapshot?.Focus?.Title ?? args.Kind}§7, unpin with /cofl op unpin");
-        if (!BazaarOrderDisplay.Supports(socket) && snapshot != null)
+        if (snapshot is { Pinned: true, Status: "ok", Focus: not null } && snapshot.Focus.Kind == args.Kind
+            && (args.ItemId.Length == 0 || snapshot.Focus.Id == args.ItemId))
+        {
+            await Say($"§7Focused on §f{snapshot.Focus.Title}§7, unpin with /cofl op unpin");
+            if (!BazaarOrderDisplay.Supports(socket))
+                ShowFocusSteps(snapshot);
+        }
+        else if (snapshot is { Status: "ok" })
+            socket.Dialog(db => db.MsgLine("§eCouldn't confirm that focus. §b[Current task]", "/cofl op steps"));
+        else
             ShowFocusSteps(snapshot);
         await Redraw(snapshot);
     }
@@ -254,7 +262,9 @@ public class OptimizeActions
 
     private void ShowFocusSteps(FocusSnapshot snapshot)
     {
-        if (snapshot is { Status: "ok", Focus: not null })
+        if (snapshot == null || GuideRefresher.IsUnavailable(snapshot))
+            socket.Dialog(db => db.MsgLine("§eCouldn't load the current task. §b[Retry]", "/cofl op steps"));
+        else if (snapshot is { Status: "ok", Focus: not null })
             socket.Dialog(db => OptimizePlanView.BuildSteps(db, snapshot.Focus));
         else
         {
