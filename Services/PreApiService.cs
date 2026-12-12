@@ -21,6 +21,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using System.Collections.Specialized;
 using System.Net.Http;
+using AltResult = Coflnet.Sky.FlipTracker.Client.Model.AltResult;
 
 public interface IPreApiService : IIsSold
 {
@@ -487,11 +488,10 @@ public class PreApiService : BackgroundService, IPreApiService
             try
             {
                 var sim = await connection.GetService<FlipTracker.Client.Api.IAnalyseApi>().GetAltAsync(buyer, 1);
-                var simPlayerId = long.Parse(sim.PlayerId);
+                if (!TryGetSimilarPlayerId(sim, out var simPlayerId))
+                    return;
                 var connectedUid = AuctionService.Instance.GetId(connectedFrom);
                 var buyerUid = AuctionService.Instance.GetId(buyer);
-                if (sim.BoughtCount < 20)
-                    return;
                 logger.LogInformation($"skipcheck Found {sim.BoughtCount} {sim.TargetReceived} similar buys from {simPlayerId}={connectedUid} for {buyerUid}  connected as {connection.SessionInfo.McName} {sim.SelfBought}");
                 var didMostSimilarBuyLittleToNoAuctions = sim.SelfBought < 2;
                 var isSimilarConnected = simPlayerId == connectedUid;
@@ -526,6 +526,10 @@ public class PreApiService : BackgroundService, IPreApiService
             }
         }, "skipcheck verify mc uuid", 1);
     }
+
+    internal static bool TryGetSimilarPlayerId(AltResult similarity, out long playerId)
+        => long.TryParse(similarity?.PlayerId, NumberStyles.Integer, CultureInfo.InvariantCulture, out playerId)
+            && similarity.BoughtCount >= 20;
 
     private async Task ChallengeAndCheckResult(IMinecraftSocket connection)
     {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net.Http.Headers;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Coflnet.Sky.Api.Client.Api;
@@ -13,8 +14,10 @@ using Coflnet.Sky.Items.Client.Model;
 using Coflnet.Sky.ModCommands.Models;
 using Coflnet.Sky.ModCommands.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
+using ProxyApiException = Coflnet.Sky.Proxy.Client.Client.ApiException;
 using SaveAuction = Coflnet.Sky.Core.SaveAuction;
 
 namespace Coflnet.Sky.Commands.MC;
@@ -26,6 +29,9 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
     private static HashSet<string> _bazaarTags = new();
     private static DateTime _bazaarTagsLastRefresh = DateTime.MinValue;
     private static readonly object _bazaarTagsLock = new();
+    private const int UnknownListSpace = 2;
+    internal static readonly MemoryCache auctionProfiles = new(new MemoryCacheOptions());
+    private static readonly TimeSpan ProfileRateLimitCooldown = TimeSpan.FromMinutes(1);
 
     public FullAfVersionAdapter(MinecraftSocket socket) : base(socket)
     {
@@ -81,12 +87,15 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         return result;
     }
 
+    private (string Uuid, string Profile) ListingIdentity => (socket.SessionInfo.McUuid, socket.SessionInfo.ProfileId);
+
     public override async Task TryToListAuction()
     {
         if (socket.CurrentRegion != "eu")
             return; // only works with direct db access
         using var span = socket.CreateActivity("listAuctionTry", socket.ConSpan);
-        await UpdateAhSlots(span);
+        var identity = ListingIdentity;
+        var (activeAuctionCount, listSpace) = await UpdateAhSlots();
         if (socket.Version[0] == '1')
         {
             if (socket.SessionInfo.SellAll)
@@ -94,7 +103,8 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
             return;
         }
         await Task.Delay(5000);
-        if (DateTime.UtcNow - lastListing < TimeSpan.FromSeconds(15) || socket.CurrentRegion != Region.EU)
+        if (DateTime.UtcNow - lastListing < TimeSpan.FromSeconds(15) || socket.CurrentRegion != Region.EU
+            || identity != ListingIdentity)
             return;
         lastListing = DateTime.UtcNow;
         var apiService = socket.GetService<IPlayerApi>();
@@ -167,13 +177,19 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
             if (stored < 0)
                 continue; // user finder/do not relist
             listingSpan.Log($"Found {item.Auction.ItemName} {item.Auction.Tag} {item.Auction.Uuid} in sent with price {targetPrice} stored {stored}, marked {marketBased}");
+            if (identity != ListingIdentity)
+                return;
             await SendListing(listingSpan, item.Auction, (long)targetPrice, index, uuid);
-            await ListBazaar(inventory);
+            if (identity == ListingIdentity)
+                await ListBazaar(inventory);
             return; // created listing
         }
         span.Log($"Checking sellable {toList.Count()} total {inventory.Count}. Space {listSpace} active {activeAuctionCount}");
-        await ListItems(span, apiService, inventory, toList, listSpace < 10 ? 14 : listSpace - activeAuctionCount);
-        await ListBazaar(inventory);
+        if (identity != ListingIdentity)
+            return;
+        await ListItems(span, apiService, inventory, toList, Math.Max(14, listSpace) - activeAuctionCount);
+        if (identity == ListingIdentity)
+            await ListBazaar(inventory);
 
         static bool PriceIsNoGuess((SaveAuction First, Sniper.Client.Model.PriceEstimate Second) x)
         {
@@ -198,6 +214,7 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
     {
         if (socket.Version.StartsWith("af-2") || maxOrders <= 0)
             return 0;
+        var identity = ListingIdentity;
         inventory ??= await WaitForInventory();
         var cachedBazaarTags = await GetBazaarTags();
         var tags = inventory.Where(i => i != null && i.Tag != null && cachedBazaarTags.Contains(i.Tag)).Select(i => i.Tag).ToHashSet();
@@ -211,6 +228,8 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
             var amount = item.Value.Item1;
             var name = item.Value.Item2;
             var price = bazaarItems[tag].Sell.OrderBy(o => o.PricePerUnit).First().PricePerUnit - 0.1;
+            if (identity != ListingIdentity)
+                break;
             if (await RecommendBazaarSellOrder(tag, name, amount, price))
                 placed++;
             if (placed >= maxOrders)
@@ -220,19 +239,20 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         return placed;
     }
 
-    private async Task UpdateAhSlots(Activity span)
+    private async Task<(int ActiveAuctionCount, int ListSpace)> UpdateAhSlots()
     {
+        var identity = ListingIdentity;
+        int activeAuctionCount;
         using (var context = new HypixelContext())
         {
-            var profile = await context.Players.FindAsync(socket.SessionInfo.McUuid);
+            var profile = await context.Players.FindAsync(identity.Uuid);
             activeAuctionCount = await context.Auctions.Where(a => a.SellerId == profile.Id && a.End > DateTime.UtcNow).CountAsync();
         }
-        if (listSpace <= 2)
-        {
-            await UpdateListSpace(span);
-        }
+        var listSpace = await GetListSpace();
         // set for configs
-        socket.SessionInfo.AhSlotsOpen = listSpace - activeAuctionCount;
+        if (identity == ListingIdentity)
+            socket.SessionInfo.AhSlotsOpen = listSpace - activeAuctionCount;
+        return (activeAuctionCount, listSpace);
     }
 
     private IEnumerable<Core.LowPricedAuction> LastSentFlips()
@@ -264,32 +284,102 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         return inventory;
     }
 
-    private async Task UpdateListSpace(Activity span)
+    internal async Task<int> GetListSpace()
     {
-        using var listLog = socket.CreateActivity("listLog", span);
+        var session = socket.SessionInfo;
+        var uuid = session.McUuid;
+        if (!PlayerDataAccess.TryNormalize(uuid, out var account))
+            return UnknownListSpace;
+
+        // Keep the previous snapshot for one more refresh interval during a proxy outage.
+        var profiles = await GetAuctionProfiles(account) ?? auctionProfiles.Get<ProfilesResponse>(("last", account));
+        if (profiles == null || uuid != session.McUuid)
+            return UnknownListSpace;
+
+        var profileKey = session.ProfileId;
+        Profile profile;
+        if (string.IsNullOrWhiteSpace(profileKey))
+            profile = profiles.Profiles.FirstOrDefault(p => p?.Selected == true);
+        else if (Guid.TryParse(profileKey, out var id))
+            profile = profiles.Profiles.FirstOrDefault(p => Guid.TryParse(p?.Id, out var profileId) && profileId == id);
+        else
+        {
+            // Tab uploads report a fruit name, sometimes followed by a game mode symbol.
+            var name = Regex.Match(Regex.Replace(profileKey, "§.", ""), @"^\s*[A-Za-z]+").Value.Trim();
+            profile = profiles.Profiles.FirstOrDefault(p => string.Equals(p?.Name, name, StringComparison.OrdinalIgnoreCase));
+        }
+        var membersOnIsland = profile?.Members?.Values.Count(m => m != null && m.Profile?.DeletionNotice?.TimeStamp == null) ?? 0;
+        return membersOnIsland > 0 ? 14 + 3 * (membersOnIsland - 1) : UnknownListSpace;
+    }
+
+    private Task<ProfilesResponse> GetAuctionProfiles(string account)
+    {
+        Lazy<Task<ProfilesResponse>> lookup;
+        lock (auctionProfiles)
+        {
+            if (!auctionProfiles.TryGetValue(account, out lookup))
+            {
+                var proxy = socket.GetService<Proxy.Client.Api.IProxyApi>();
+                if (auctionProfiles.TryGetValue(proxy, out _))
+                    return Task.FromResult<ProfilesResponse>(null);
+                lookup = new(() => FetchAuctionProfiles(proxy, account, lookup));
+                auctionProfiles.Set(account, lookup);
+            }
+        }
+        return lookup.Value;
+    }
+
+    private async Task<ProfilesResponse> FetchAuctionProfiles(Proxy.Client.Api.IProxyApi proxy, string account, Lazy<Task<ProfilesResponse>> lookup)
+    {
+        var cacheFor = ProfileRateLimitCooldown;
         try
         {
-            // get member count
-            var res = await socket.GetService<Proxy.Client.Api.IProxyApi>().ProxyHypixelGetAsync($"/v2/skyblock/profiles?uuid={socket.SessionInfo.McUuid}");
-            if (res == null)
-                throw new CoflnetException("proxy_error", "Could not check how many coop members you have, if this persists please contact support");
-            var profiles = JsonConvert.DeserializeObject<ProfilesResponse>(res);
+            var response = await proxy.ProxyHypixelGetAsync($"/v2/skyblock/profiles?uuid={account}");
+            var profiles = response == null ? null : JsonConvert.DeserializeObject<ProfilesResponse>(response);
+            if (profiles?.Throttle == true)
+            {
+                auctionProfiles.Set(proxy, true, TimeSpan.FromSeconds(1));
+                return null;
+            }
             if (profiles?.Profiles == null)
                 throw new CoflnetException("proxy_error", "Could not check how many coop members you have, if this persists please contact support");
-            var profile = profiles.Profiles.FirstOrDefault(x => x.Selected);
-            var membersOnIsland = profile.Members.Where(m => m.Value.Profile.DeletionNotice?.TimeStamp == null).Count();
-            listSpace = 14 + 3 * (membersOnIsland - 1);
-            listLog.Log($"Auction house fill, {activeAuctionCount} / {listSpace} for {socket.SessionInfo.McName} members {membersOnIsland}");
+            cacheFor = TimeSpan.FromMinutes(5);
+            auctionProfiles.Set(("last", account), profiles, TimeSpan.FromMinutes(10));
+            return profiles;
+        }
+        catch (ProxyApiException e) when (e.ErrorCode == 429)
+        {
+            cacheFor = GetProfileRateLimitDelay(e, DateTimeOffset.UtcNow);
+            auctionProfiles.Set(proxy, true, TimeSpan.FromSeconds(1));
+            socket.GetService<ILogger<FullAfVersionAdapter>>()?.LogWarning("Auction profile lookup rate limited for {Account}; retrying after {Cooldown}", account, cacheFor);
+            return null;
         }
         catch (Exception e)
         {
-            socket.GetService<ILogger<FullAfVersionAdapter>>().LogError(e, "updating list space");
-            listLog.Log("Error updating list space");
+            socket.GetService<ILogger<FullAfVersionAdapter>>()?.LogError(e, "updating list space");
+            return null;
         }
+        finally
+        {
+            auctionProfiles.Set(account, lookup, cacheFor);
+        }
+    }
+
+    internal static TimeSpan GetProfileRateLimitDelay(ProxyApiException error, DateTimeOffset now)
+    {
+        if (error.Headers?.TryGetValue("Retry-After", out var values) == true
+            && RetryConditionHeaderValue.TryParse(values.FirstOrDefault(), out var retryAfter))
+        {
+            var delay = retryAfter.Delta ?? retryAfter.Date.GetValueOrDefault() - now;
+            if (delay > ProfileRateLimitCooldown)
+                return delay;
+        }
+        return ProfileRateLimitCooldown;
     }
 
     private async Task ListItems(Activity span, IPlayerApi apiService, List<SaveAuction> inventory, IEnumerable<(SaveAuction First, Sniper.Client.Model.PriceEstimate Second)> toList, int space)
     {
+        var identity = ListingIdentity;
         var listed = 0;
         var skipped = 0;
         foreach (var item in toList.OrderByDescending(x => x.Second.Volume).ThenByDescending(x => x.Second.Median))
@@ -358,6 +448,8 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
                     stackableSpan.Log($"No uuid found for {item.First.ItemName} {item.First.Tag} using price {price}");
                     stackableSpan.Log(JsonConvert.SerializeObject(socket.LastSent.Select(s => new { s.Auction.Tag, s.Auction.Uuid, name = GetItemName(s.Auction), s.Auction.Count })));
                 }
+                if (identity != ListingIdentity)
+                    return;
                 await SendListing(stackableSpan, item.First, price, index, uuid);
                 listed++;
                 break; // only list one without uuid
@@ -374,6 +466,8 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
                 continue;
             }
             listingSpan?.SetTag("uuid", uuid);
+            if (identity != ListingIdentity)
+                return;
             await SendListing(listingSpan, item.First, (long)target, index, uuid);
             listed++;
         }
@@ -576,6 +670,7 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
 
     private async Task SendListing(Activity span, SaveAuction auction, long price, int index, string uuid)
     {
+        var identity = ListingIdentity;
         var roundTarget = price > 5_000_000 ? 100_000 : 10_000;
         long sellPrice = (long)(price * 0.99) / roundTarget * roundTarget;
         if (Random.Shared.NextDouble() < 0.3)
@@ -605,6 +700,8 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
             Id = id
         }));
         await Task.Delay(5500);
+        if (identity != ListingIdentity)
+            return;
         var minimumListingAttempt = socket.SessionInfo.ToLowListingAttempt;
         socket.SessionInfo.ToLowListingAttempt = string.Empty;
         if (string.IsNullOrWhiteSpace(minimumListingAttempt))
@@ -672,7 +769,7 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         RequestInventory();
         socket.TryAsyncTimes(async () =>
         {
-            await UpdateAhSlots(socket.ConSpan);
+            await UpdateAhSlots();
         }, "updateAhSlots", 1);
         if (socket.sessionLifesycle.FlipSettings.Value?.ModSettings?.AutoStartFlipper == null)
             return;

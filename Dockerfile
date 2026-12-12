@@ -2,10 +2,10 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /build
 
 RUN git clone --depth=1 https://github.com/Ekwav/websocket-sharp \
-    && git init dev && git -C dev remote add origin https://github.com/Coflnet/HypixelSkyblock.git && git -C dev fetch --depth=1 origin b400880684597a49ada826a2a46d3fedf5e55e88 && git -C dev checkout --detach FETCH_HEAD \
+    && git init dev && git -C dev remote add origin https://github.com/Coflnet/HypixelSkyblock.git && git -C dev fetch --depth=1 origin c4ae479bef3ad3e1e57ecd2923fe1624e89bedab && git -C dev checkout --detach FETCH_HEAD \
     && git clone --depth=1 https://github.com/Coflnet/SkyFilter.git \
     && git clone --depth=1 https://github.com/Coflnet/SkyBackendForFrontend.git
-ARG SHARED_GOALS_REVISION=6e160e456024047c794ab9c09b3fb8bf0b373801
+ARG SHARED_GOALS_REVISION=9019266f6933090b9aaacae49a8f5e79fb7adfea
 RUN git -C /build/SkyBackendForFrontend fetch --depth=1 origin "$SHARED_GOALS_REVISION" \
     && git -C /build/SkyBackendForFrontend checkout --detach FETCH_HEAD
 WORKDIR /build/sky

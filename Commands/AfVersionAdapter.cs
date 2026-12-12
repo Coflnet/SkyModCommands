@@ -11,8 +11,6 @@ using Newtonsoft.Json;
 namespace Coflnet.Sky.Commands.MC;
 public class AfVersionAdapter : ModVersionAdapter
 {
-    protected int listSpace = 2;
-    protected int activeAuctionCount = 0;
     protected Dictionary<string, int> CheckedPurchase = new();
     public AfVersionAdapter(MinecraftSocket socket) : base(socket)
     {
@@ -180,10 +178,15 @@ public class AfVersionAdapter : ModVersionAdapter
 public class ProfilesResponse
 {
     public List<Profile> Profiles { get; set; }
+    public bool Throttle { get; set; }
 }
 
 public class Profile
 {
+    [JsonProperty("profile_id")]
+    public string Id { get; set; }
+    [JsonProperty("cute_name")]
+    public string Name { get; set; }
     public bool Selected { get; set; }
     public Dictionary<string, ProfileInfo> Members { get; set; }
 }

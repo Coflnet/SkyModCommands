@@ -7,7 +7,9 @@ using System.Threading.Tasks;
 using Coflnet.Sky.Commands.MC;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Items.Client.Api;
+using Coflnet.Sky.Items.Client.Model;
 using Coflnet.Sky.ModCommands.Models;
+using Microsoft.Extensions.Logging;
 using Moq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -60,6 +62,36 @@ public class BazaarInstantBuyTests
         Assert.That((string)backend.Requests[2]["itemTag"], Is.EqualTo("SHARD_CROPEETLE"));
         Assert.That((int)backend.Requests[2]["amount"], Is.EqualTo(1024));
         Assert.That((double)backend.Requests[2]["coins"], Is.EqualTo(1234.5));
-        items.Verify(i => i.ItemsSearchTermGetAsync(It.IsAny<string>(), 0, default), Times.Never);
+        items.Verify(i => i.ItemsSearchTermGetAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<int>(), default), Times.Never);
+    }
+
+    [TestCase("OTHER", null)]
+    [TestCase("CANONICAL", "CANONICAL")]
+    public async Task OnlyForwardsAnUnambiguousExactSearchWithoutLoggingAnError(string secondTag, string expectedTag)
+    {
+        using var backend = new Backend(HttpStatusCode.OK);
+        using var client = new HttpClient(backend) { BaseAddress = new Uri("http://bazaar/") };
+        var clients = new Mock<IHttpClientFactory>();
+        clients.Setup(c => c.CreateClient("BazaarOrders")).Returns(client);
+        var items = new Mock<IItemsApi>();
+        items.Setup(i => i.ItemsSearchTermGetAsync("Some Item", null, 0, default)).ReturnsAsync([
+            new SearchResult("CANONICAL", "Some Item"),
+            new SearchResult(secondTag, "SOME ITEM"),
+            new SearchResult("PARTIAL", "Some Item Plus")
+        ]);
+        var logger = new Mock<ILogger<BazaarSignalSubscriptionService>>();
+        var socket = new Mock<IMinecraftSocket>();
+        socket.SetupGet(s => s.SessionInfo).Returns(new SessionInfo());
+        socket.Setup(s => s.GetService<IItemsApi>()).Returns(items.Object);
+        socket.Setup(s => s.GetService<IHttpClientFactory>()).Returns(clients.Object);
+        socket.Setup(s => s.GetService<ILogger<BazaarSignalSubscriptionService>>()).Returns(logger.Object);
+
+        await BazaarInstantBuy.Forward(socket.Object, ["[Bazaar] Bought 1x Some Item for 50 coins!"], DateTime.UtcNow);
+
+        Assert.That(backend.Requests, Has.Count.EqualTo(expectedTag == null ? 0 : 1));
+        if (expectedTag != null)
+            Assert.That((string)backend.Requests[0]["itemTag"], Is.EqualTo(expectedTag));
+        logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(),
+            It.IsAny<Exception>(), It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Never);
     }
 }

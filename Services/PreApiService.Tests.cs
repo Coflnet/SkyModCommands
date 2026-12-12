@@ -9,6 +9,8 @@ using Commands;
 using System.Threading.Tasks;
 using System;
 using Coflnet.Sky.Commands.MC;
+using AltResult = Coflnet.Sky.FlipTracker.Client.Model.AltResult;
+using Newtonsoft.Json;
 
 public class PreApiTests
 {
@@ -73,5 +75,18 @@ public class PreApiTests
         service.CleanupStaleEntries(soldAt + PreApiService.SoldRetention + TimeSpan.FromSeconds(1));
 
         Assert.That(service.IsSold("757980941c1845c4a2a93a7aa79fe032"), Is.False);
+    }
+
+    [TestCase("none", 25, false)]
+    [TestCase(null, 25, false)]
+    [TestCase("4056057242988594664", 19, false)]
+    [TestCase("4056057242988594664", 20, true)]
+    public void SimilarBuyerRequiresNumericIdAndEnoughPurchases(string playerId, int boughtCount, bool expected)
+    {
+        var result = JsonConvert.DeserializeObject<AltResult>(JsonConvert.SerializeObject(new { playerId, boughtCount }));
+
+        Assert.That(PreApiService.TryGetSimilarPlayerId(result, out var similarPlayerId), Is.EqualTo(expected));
+        if (expected)
+            Assert.That(similarPlayerId, Is.EqualTo(4056057242988594664L));
     }
 }

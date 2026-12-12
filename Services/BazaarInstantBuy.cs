@@ -35,8 +35,10 @@ internal static class BazaarInstantBuy
                 if (tag == null)
                 {
                     var items = await socket.GetService<IItemsApi>().ItemsSearchTermGetAsync(name);
-                    tag = items.Where(i => string.Equals(i.Text, name, StringComparison.OrdinalIgnoreCase))
-                        .Select(i => i.Tag).Distinct().SingleOrDefault();
+                    var matchingTags = items.Where(i => string.Equals(i.Text, name, StringComparison.OrdinalIgnoreCase))
+                        .Select(i => i.Tag).Distinct().Take(2).ToArray();
+                    if (matchingTags.Length == 1)
+                        tag = matchingTags[0];
                 }
                 if (tag == null)
                 {
