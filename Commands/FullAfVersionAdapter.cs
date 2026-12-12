@@ -230,9 +230,9 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
             var price = bazaarItems[tag].Sell.OrderBy(o => o.PricePerUnit).First().PricePerUnit - 0.1;
             if (identity != ListingIdentity)
                 break;
-            if (await RecommendBazaarSellOrder(tag, name, amount, price))
+            if (await RecommendBazaarSellOrder(tag, name, amount, price, identity))
                 placed++;
-            if (placed >= maxOrders)
+            if (identity != ListingIdentity || placed >= maxOrders)
                 break;
             await Task.Delay(4_000);
         }
@@ -840,7 +840,11 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
     /// <param name="amount">Amount to sell (default 64)</param>
     /// <param name="sellPrice"></param>
     /// <returns>True if a new sell order was placed, false if it was skipped (already sent, no price, etc.).</returns>
-    public async Task<bool> RecommendBazaarSellOrder(string itemTag, string itemName, int amount = 64, double sellPrice = -1)
+    public Task<bool> RecommendBazaarSellOrder(string itemTag, string itemName, int amount = 64, double sellPrice = -1)
+        => RecommendBazaarSellOrder(itemTag, itemName, amount, sellPrice, ListingIdentity);
+
+    private async Task<bool> RecommendBazaarSellOrder(string itemTag, string itemName, int amount, double sellPrice,
+        (string Uuid, string Profile) identity)
     {
         if (itemTag == "SKYBLOCK_MENU")
             return false; // not an item
@@ -865,7 +869,7 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
             var itemCategory = await GetBazaarItemCategory(itemTag);
             amount = BazaarOrderAmountHelper.ClampOrderAmount(itemTag, amount, itemCategory);
             span.Log($"For {itemName} x {amount} recommending sell at {sellPrice}");
-            if (!SendBazaarOrderRecommendation(itemTag, itemName, true, sellPrice, amount, itemCategory))
+            if (identity != ListingIdentity || !SendBazaarOrderRecommendation(itemTag, itemName, true, sellPrice, amount, itemCategory))
                 return false;
 
             socket.Dialog(db => db.MsgLine(

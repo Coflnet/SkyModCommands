@@ -26,6 +26,23 @@ public class FullAfVersionAdapterTests
         Assert.That(FullAfVersionAdapter.TryExtractMinimumListingPrice(message, out _), Is.False);
     }
 
+    [Test]
+    public async Task SwitchWhileFetchingSellPriceDoesNotSendOldInventory()
+    {
+        var socket = new Mock<MinecraftSocket>();
+        var bazaar = new Mock<Bazaar.Client.Api.IBazaarApi>();
+        socket.Setup(s => s.GetService<Bazaar.Client.Api.IBazaarApi>()).Returns(bazaar.Object);
+        var history = new TaskCompletionSource<System.Collections.Generic.List<Bazaar.Client.Model.GraphResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bazaar.Setup(b => b.GetHistoryGraphAsync("COAL", null, null, It.IsAny<bool?>(), 0, default)).Returns(history.Task);
+        socket.Object.SessionInfo.ProfileId = "Apple";
+        var sell = new FullAfVersionAdapter(socket.Object).RecommendBazaarSellOrder("COAL", "Coal", 64, 10);
+        Assert.That(sell.IsCompleted, Is.False);
+        socket.Object.SessionInfo.ProfileId = "Banana";
+        history.SetResult([new()]);
+        Assert.That(await sell, Is.False);
+        socket.Verify(s => s.Send(It.IsAny<Response>()), Times.Never);
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task ProfileRateLimitCoalescesRequestsAndBacksOffAcrossProfileSwitches(bool throttleInBody)
