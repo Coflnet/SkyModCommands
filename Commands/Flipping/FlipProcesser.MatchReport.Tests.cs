@@ -261,6 +261,40 @@ public class FlipProcesserMatchReportTests
         processor.DelayCounts.Should().Be((0, 0));
     }
 
+    [Test]
+    public async Task ServerCopyDuringLocalFairnessWaitLeavesOnlyTheServerCount()
+    {
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<DateTime>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delay = new Mock<IDelayHandler>();
+        delay.Setup(d => d.AwaitDelayForFlip(It.IsAny<FlipInstance>())).Returns(() =>
+        {
+            waiting.SetResult();
+            return release.Task;
+        });
+        var spam = new Mock<ISpamController>();
+        spam.Setup(s => s.ShouldBeSent(It.IsAny<FlipInstance>())).Returns(true);
+        var processor = new FlipProcesser(socket, spam.Object, delay.Object);
+        var flip = Flip();
+        flip.Auction.UId = flip.UId;
+        var local = processor.ProcessFlip(flip);
+
+        try
+        {
+            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            processor.TryDropServerDuplicate(flip.Auction.Uuid).Should().BeFalse();
+            processor.AddSentFlip(flip.Auction.Uuid);
+        }
+        finally
+        {
+            release.TrySetResult(DateTime.UtcNow);
+            await local;
+        }
+
+        socket.Flips.Should().BeEmpty();
+        processor.DelayCounts.Should().Be((0, 0));
+    }
+
     [TestCase(FlipProcesser.InstantReason.Exempt, 1)]
     [TestCase(FlipProcesser.InstantReason.LikelyBot, 2)]
     [TestCase(FlipProcesser.InstantReason.None, 2)]

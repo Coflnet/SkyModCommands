@@ -528,6 +528,9 @@ namespace Coflnet.Sky.Commands.MC
             }
             if (!TryAddSentFlip(flip.Auction.UId, noBedReason))
             {
+                // The server can win while a local flip is waiting for its delay.
+                if (noBedReason is { } reason)
+                    CountFlips(-1, reason == InstantReason.Exempt ? -1 : 0);
                 BlockedFlip(flip, "already sent");
                 return;
             }
