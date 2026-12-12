@@ -890,7 +890,7 @@ namespace Coflnet.Sky.Commands.MC
             base.Close();
         }
 
-        public void SendMessage(string text, string? clickAction = null, string? hoverText = null)
+        public virtual void SendMessage(string text, string? clickAction = null, string? hoverText = null)
         {
             if (ReadyState != WebSocketState.Open)
             {

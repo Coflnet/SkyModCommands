@@ -23,7 +23,7 @@ namespace Coflnet.Sky.Commands.MC
         private static Prometheus.Histogram processingTiming = Prometheus.Metrics.CreateHistogram("sky_mod_process_time", "Processing time of flips");
         private static Prometheus.Counter preApiFlipSent = Prometheus.Metrics.CreateCounter("sky_mod_flips_sent_preapi", "Flips sent to a preapi user");
 
-        private ConcurrentDictionary<long, DateTime> SentFlips = new ConcurrentDictionary<long, DateTime>();
+        private readonly ConcurrentDictionary<long, (DateTime SentAt, InstantReason? LocalReason)> SentFlips = new();
         protected MinecraftSocket socket;
         private FlipSettings Settings => socket.Settings;
         private ISpamController spamController;
@@ -170,9 +170,9 @@ namespace Coflnet.Sky.Commands.MC
             // Clean up old sent flips
             if (SentFlips.Count > 700)
             {
-                foreach (var item in SentFlips.Where(i => i.Value < DateTime.UtcNow - TimeSpan.FromMinutes(2)).ToList())
+                foreach (var item in SentFlips.Where(i => i.Value.SentAt < DateTime.UtcNow - TimeSpan.FromMinutes(2)).ToList())
                 {
-                    SentFlips.TryRemove(item.Key, out DateTime value);
+                    SentFlips.TryRemove(item.Key, out _);
                 }
             }
 
@@ -203,7 +203,22 @@ namespace Coflnet.Sky.Commands.MC
 
         public void AddSentFlip(string uuid)
         {
-            SentFlips.TryAdd(AuctionService.Instance.GetId(uuid), DateTime.UtcNow);
+            TryAddSentFlip(AuctionService.Instance.GetId(uuid), null);
+        }
+
+        internal bool TryAddSentFlip(long id, InstantReason? localReason)
+            => SentFlips.TryAdd(id, (DateTime.UtcNow, localReason));
+
+        public bool TryDropServerDuplicate(string uuid)
+        {
+            var id = AuctionService.Instance.GetId(uuid);
+            if (!SentFlips.TryGetValue(id, out var sent))
+                return false;
+
+            // Keep suppressing repeats, but give the server credit for this local decision only once.
+            if (sent.LocalReason is { } reason && SentFlips.TryUpdate(id, (sent.SentAt, null), sent))
+                CountFlips(-1, reason == InstantReason.Exempt ? -1 : 0);
+            return true;
         }
 
         private async Task LoadAdditionalInfo(IEnumerable<(LowPricedAuction f, FlipInstance instance)> prefiltered)
@@ -370,7 +385,7 @@ namespace Coflnet.Sky.Commands.MC
                 Activity.Current.Log("Sending instant flips");
             foreach (var item in toSendInstant)
             {
-                await SendAndTrackFlip(item.instance, item.lp, DateTime.UtcNow, true).ConfigureAwait(false);
+                await SendAndTrackFlip(item.instance, item.lp, DateTime.UtcNow, item.reason).ConfigureAwait(false);
             }
             var toSendDelayed = noBed.ExceptBy(toSendInstant.Select(b => b.lp.Auction.Uuid), b => b.lp.Auction.Uuid).ToList();
             await SendDelayed(noBed, toSendDelayed).ConfigureAwait(false);
@@ -419,9 +434,9 @@ namespace Coflnet.Sky.Commands.MC
             return reason;
         }
 
-        internal List<(FlipInstance instance, LowPricedAuction lp)> SelectInstant(IEnumerable<(FlipInstance instance, LowPricedAuction lp)> noBed)
+        internal List<(FlipInstance instance, LowPricedAuction lp, InstantReason reason)> SelectInstant(IEnumerable<(FlipInstance instance, LowPricedAuction lp)> noBed)
         {
-            var instant = new List<(FlipInstance instance, LowPricedAuction lp)>();
+            var instant = new List<(FlipInstance instance, LowPricedAuction lp, InstantReason reason)>();
             int total = 0, exempt = 0;
             foreach (var f in noBed)
             {
@@ -431,30 +446,37 @@ namespace Coflnet.Sky.Commands.MC
                     continue;
                 if (reason == InstantReason.Exempt)
                     exempt++;
-                instant.Add(f);
+                instant.Add((f.instance, f.lp, reason));
             }
             CountFlips(total, exempt);
             return instant;
         }
 
-        private int noBedFlipCount;
-        private int exemptInstantFlipCount;
+        private readonly Lock countLock = new();
+        private (int Exempt, int Total) delayCounts;
+        public (int Exempt, int Total) DelayCounts
+        {
+            get { lock (countLock) return delayCounts; }
+        }
+
         /// <summary>
         /// Flips of this connection that went through the delay decision (no bed wait)
         /// </summary>
-        public int NoBedFlipCount => Volatile.Read(ref noBedFlipCount);
+        public int NoBedFlipCount => DelayCounts.Total;
         /// <summary>
         /// Part of <see cref="NoBedFlipCount"/> sent without delay because the item is on the exempt list
         /// </summary>
-        public int ExemptInstantFlipCount => Volatile.Read(ref exemptInstantFlipCount);
+        public int ExemptInstantFlipCount => DelayCounts.Exempt;
 
-        private void CountFlips(int total, int exempt)
+        internal void CountFlips(int total, int exempt)
         {
             if (total == 0)
                 return;
-            Interlocked.Add(ref noBedFlipCount, total);
-            if (exempt > 0)
-                Interlocked.Add(ref exemptInstantFlipCount, exempt);
+            lock (countLock)
+            {
+                delayCounts.Total = Math.Max(0, delayCounts.Total + total);
+                delayCounts.Exempt = Math.Max(0, delayCounts.Exempt + exempt);
+            }
         }
 
         private async Task SendDelayed(IEnumerable<(FlipInstance instance, LowPricedAuction lp)> noBed, IEnumerable<(FlipInstance instance, LowPricedAuction lp)> toSendDelayed)
@@ -467,7 +489,7 @@ namespace Coflnet.Sky.Commands.MC
             Activity.Current.Log($"Sending flip delayed {sendTime}");
             foreach (var item in toSendDelayed)
             {
-                await SendAndTrackFlip(item.instance, item.lp, DateTime.UtcNow, true).ConfigureAwait(false);
+                await SendAndTrackFlip(item.instance, item.lp, DateTime.UtcNow, InstantReason.None).ConfigureAwait(false);
                 item.lp.AdditionalProps["it"] = beforeWait.ToString();
             }
         }
@@ -495,17 +517,20 @@ namespace Coflnet.Sky.Commands.MC
             await SendAndTrackFlip(flip, item.lp, flip.Auction.Start + TimeSpan.FromSeconds(19.9)).ConfigureAwait(false);
         }
 
-        private async Task SendAndTrackFlip(FlipInstance item, LowPricedAuction flip, DateTime sendTime, bool blockSold = false)
+        private async Task SendAndTrackFlip(FlipInstance item, LowPricedAuction flip, DateTime sendTime, InstantReason? noBedReason = null)
         {
             var isSold = socket.GetService<IIsSold>().IsSold(flip.Auction.Uuid);
             if (isSold)
             {
                 BlockedFlip(flip, "sold");
-                if (blockSold && (Settings?.Visibility?.HideSoldAuction ?? false))
+                if (noBedReason.HasValue && (Settings?.Visibility?.HideSoldAuction ?? false))
                     return;
             }
-            if (!SentFlips.TryAdd(flip.Auction.UId, DateTime.UtcNow))
+            if (!TryAddSentFlip(flip.Auction.UId, noBedReason))
             {
+                // The server can win while a local flip is waiting for its delay.
+                if (noBedReason is { } reason)
+                    CountFlips(-1, reason == InstantReason.Exempt ? -1 : 0);
                 BlockedFlip(flip, "already sent");
                 return;
             }
