@@ -15,7 +15,13 @@ COPY . .
 RUN rm -f SkyModCommands.sln && dotnet test --disable-build-servers
 RUN dotnet publish -c release -o /app --disable-build-servers
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled-extra
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
+# The chiseled image still ships glibc 2.39-0ubuntu8.12 and has no package manager.
+RUN apt-get update \
+    && apt-get install -y --only-upgrade --no-install-recommends apt libapt-pkg6.0t64 libc6 libc-bin \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge 2.39-0ubuntu8.13 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge 2.39-0ubuntu8.13 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
 COPY --from=build /app .
