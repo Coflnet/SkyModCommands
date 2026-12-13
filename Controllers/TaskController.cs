@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Commands.Shared;
@@ -13,11 +14,13 @@ namespace Coflnet.Sky.ModCommands.Controllers;
 [Route("api/[controller]")]
 public class TaskController : ControllerBase
 {
+    private readonly IMethodClaims claims;
     private readonly TaskService _taskService;
     private readonly ActivityTrackingService _activityService;
 
-    public TaskController(TaskService taskService, ActivityTrackingService activityService)
+    public TaskController(TaskService taskService, ActivityTrackingService activityService, IMethodClaims claims)
     {
+        this.claims = claims;
         _taskService = taskService;
         _activityService = activityService;
     }
@@ -30,7 +33,10 @@ public class TaskController : ControllerBase
     [HttpGet("{playerId}")]
     public async Task<List<TaskResult>> GetTaskResults(string playerId, CancellationToken cancellationToken)
     {
-        return await _taskService.GetResults(playerId, cancellationToken);
+        var results = await _taskService.GetResults(playerId, cancellationToken);
+        // This endpoint has no verified owner identity. A player name is not proof of ownership.
+        var owners = await claims.Owners();
+        return results.Where(r => !owners.ContainsKey(r.Name)).ToList();
     }
 
     /// <summary>

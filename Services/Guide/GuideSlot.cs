@@ -14,7 +14,7 @@ namespace Coflnet.Sky.ModCommands.Services;
 /// <summary>
 /// The only writer of HUD slot 3. The goal guide (pushed by SkyApi, intercepted in <see cref="ModUserMessageHandler"/>)
 /// and the advisor display both deliver their latest content here and the slot shows the chosen one, so they
-/// never overwrite each other. Without the advisor (old mod, hidden, no prem+) the goal display passes through unchanged.
+/// never overwrite each other. Without the advisor (old mod, hidden, no Premium) the goal display passes through unchanged.
 /// </summary>
 public class GuideSlot
 {

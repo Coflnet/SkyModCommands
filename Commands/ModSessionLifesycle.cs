@@ -397,6 +397,10 @@ namespace Coflnet.Sky.Commands.MC
             tierChangeHandled = true;
             if (Newtier != AccountTier.NONE)
                 Console.WriteLine("tier changed to " + Newtier);
+            if (Newtier < AccountTier.PREMIUM_PLUS && socket.SessionInfo.SessionTier >= AccountTier.PREMIUM_PLUS
+                && socket.SessionInfo.Guide?.Refresher is { } refresher)
+                socket.TryAsyncTimes(() => refresher.Restrict(new GuideAccess(null, false, new Dictionary<string, string>()),
+                    downgrade: true), "update advisor access", 1);
             socket.SessionInfo.SessionTier = Newtier;
             UpdateConnectionTier(Newtier);
             // the tier may only resolve after the welcome flow already ran with an unknown tier,

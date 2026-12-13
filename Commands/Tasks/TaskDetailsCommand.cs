@@ -28,7 +28,8 @@ public class TaskDetailsCommand : McCommand
         // Player state is keyed by Minecraft NAME, not uuid - see TaskCommand.GetElements.
         await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var result = await socket.GetService<TaskService>().GetResult(socket.SessionInfo.McName, taskName);
-        if (result == null)
+        var bazaarTags = result == null ? null : await GetBazaarProductIds(socket);
+        if (result == null || !(await GuideAccess.Load(socket)).AllowsMethod(result.Name))
         {
             socket.Dialog(db => db.MsgLine($"{McColorCodes.RED}Task {taskName} was not found.")
                 .CoflCommand<TaskCommand>("Back to tasks", "", "Return to the task list"));
@@ -36,7 +37,6 @@ public class TaskDetailsCommand : McCommand
         }
         result = TaskCommand.PrepareTaskResult(result);
 
-        var bazaarTags = await GetBazaarProductIds(socket);
         socket.Dialog(db => BuildDialog(socket, db, result, bazaarTags));
     }
 

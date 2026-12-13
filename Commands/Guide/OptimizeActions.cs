@@ -23,6 +23,7 @@ public class OptimizeActions
     private readonly RecommendationService service;
     private readonly GuideSession guide;
     private readonly ILogger logger;
+    private GuideAccess access;
     private string Player => socket.SessionInfo.McName;
 
     public OptimizeActions(IMinecraftSocket socket)
@@ -46,6 +47,16 @@ public class OptimizeActions
             await OptOut();
             return;
         }
+        if (args.Verb is "claim" or "release")
+        {
+            await ChangeClaim(args);
+            return;
+        }
+        if (args.ItemId.Length > 0 && !(await GuideAccess.Load(socket)).Allows(args.Kind, args.ItemId))
+        {
+            await Say("§7That recommendation is unavailable. Run /cofl op for the latest plan.");
+            return;
+        }
         var changed = guide.Choice != GuideChoice.On;
         await guide.SetChoice(GuideChoice.On);
         if (changed)
@@ -53,6 +64,56 @@ public class OptimizeActions
         if (changed && !IsOptIn(args.Verb))
             await Say("§7Advisor display turned on, turn it off with /cofl op off");
         await Dispatch(args);
+    }
+
+    private async Task ChangeClaim(OptimizeArguments args)
+    {
+        var claims = socket.GetService<IMethodClaims>();
+        try
+        {
+            if (args.Verb == "release")
+            {
+                await claims.Release(socket.UserId);
+                socket.Dialog(db => db.MsgLine("§7No method reserved. §b[Choose a method]", "/cofl op"));
+                return;
+            }
+            var name = $"{args.Kind} {args.ItemId}".Trim();
+            if (name.Length == 0)
+            {
+                await Say("§7Use /cofl op claim <method> or click [Claim] next to an active task.");
+                return;
+            }
+            // Only public, active methods can be reserved. Use the catalog spelling for both uniqueness checks.
+            var results = await socket.GetService<TaskService>().GetResults(Player);
+            var method = results.FirstOrDefault(t => t.Type == TaskType.NUMBER_0 && !t.MostlyPassive
+                && t.IsAccessible && t.ProfitPerHour > 0 && t.Breakdown?.RequirementsMet != false
+                && name.Equals(t.Name, StringComparison.OrdinalIgnoreCase));
+            if (method == null)
+            {
+                await Say("§cChoose an unlocked, profitable active method from /cofl op or /cofl task.");
+                return;
+            }
+            var (tier, expires) = await socket.sessionLifesycle.TierManager.GetCurrentTierWithExpire();
+            if (tier < Shared.AccountTier.PREMIUM_PLUS || expires <= DateTime.UtcNow)
+            {
+                await Say("§cYou need active Premium+ to claim a method.");
+                return;
+            }
+            if (!await claims.Claim(socket.UserId, method.Name, expires))
+            {
+                var current = (await claims.Owners()).FirstOrDefault(c => c.Value == socket.UserId).Key;
+                if (current == null)
+                    await Say("§7That method is unavailable. Choose another in /cofl op.");
+                else
+                    socket.Dialog(db => db.MsgLine($"§7You already claimed §f{current}§7. §b[Release first]", "/cofl op release"));
+                return;
+            }
+            socket.Dialog(db => db.MsgLine($"§aClaimed §f{method.Name}§a through {expires:MMM d, yyyy HH:mm} UTC. Tracking stays visible. §b[Release]", "/cofl op release"));
+        }
+        catch (Exception e) when (e is StackExchange.Redis.RedisException or TimeoutException)
+        {
+            await Say("§cCould not confirm your claim. Check /cofl op before trying again.");
+        }
     }
 
     private static bool IsOptOut(string verb) => verb is "off" or "hide";
@@ -92,6 +153,7 @@ public class OptimizeActions
         var read = service.GetPlan(Player);
         var known = KnownPlan();
         var (completed, plan) = await WaitForPlan(read, known != null);
+        access = await GuideAccess.Load(socket);
         if (completed)
         {
             ShowPlanView(plan, false);
@@ -116,9 +178,21 @@ public class OptimizeActions
 
     private void ShowPlanView(RecommendationPlan plan, bool refreshing)
     {
-        socket.Dialog(db => OptimizePlanView.BuildPlan(db, plan, socket.FormatPrice, refreshing));
+        socket.Dialog(db => BuildPlan(db, plan, refreshing));
         if (!refreshing)
             AfterFullView(plan);
+    }
+
+    private DialogBuilder BuildPlan(DialogBuilder db, RecommendationPlan plan, bool refreshing, RecommendationPlan initial = null)
+    {
+        var visible = access.Filter(plan);
+        if (initial == null)
+            OptimizePlanView.BuildPlan(db, visible, socket.FormatPrice, refreshing, access.CanClaim, access.OwnMethod);
+        else
+            OptimizePlanView.BuildRefined(db, visible, initial, socket.FormatPrice, access.CanClaim);
+        if (plan?.ActiveTask != null && visible.ActiveTask == null)
+            db.MsgLine("§b[Find other active methods]", "/cofl task unlocked");
+        return db;
     }
 
     /// <summary>A plan that was read successfully becomes the known plan; a pending one is followed up.</summary>
@@ -126,14 +200,15 @@ public class OptimizeActions
     {
         if (plan != null)
             guide.Refresher?.RememberPlan(plan);
-        if (GuideRefresher.IsPending(plan))
-            _ = Task.Run(() => DeliverRefinedPlanSafely(plan));
+        var visible = access.Filter(plan);
+        if (GuideRefresher.IsPending(visible))
+            _ = Task.Run(() => DeliverRefinedPlanSafely(visible));
     }
 
     /// <summary>The rendered plan without the refreshing marker, to tell whether a follow-up adds anything.</summary>
     private string ViewText(RecommendationPlan plan)
     {
-        var parts = OptimizePlanView.BuildPlan(DialogBuilder.New, plan, socket.FormatPrice, false).Build();
+        var parts = BuildPlan(DialogBuilder.New, plan, false).Build();
         return string.Join("\n", parts.Select(p => $"{p.text}|{p.onClick}|{p.hover}"));
     }
 
@@ -157,6 +232,7 @@ public class OptimizeActions
             var plan = await read;
             if (SessionEnded)
                 return;
+            access = await GuideAccess.Load(socket);
             if (ViewText(plan) == fallbackView)
                 AfterFullView(plan);
             else
@@ -195,9 +271,9 @@ public class OptimizeActions
             if (socket.IsClosed)
                 return;
             var plan = await ReadPlanQuietly();
-            if (plan == null || GuideRefresher.IsPending(plan))
+            if (plan == null || GuideRefresher.IsPending(access.Filter(plan)))
                 continue;
-            socket.Dialog(db => OptimizePlanView.BuildRefined(db, plan, initial, socket.FormatPrice));
+            socket.Dialog(db => BuildPlan(db, plan, false, initial));
             await guide.Refresher.RefreshNow();
             return;
         }
@@ -209,6 +285,7 @@ public class OptimizeActions
         try
         {
             var plan = await service.GetPlan(Player);
+            access = await GuideAccess.Load(socket);
             if (plan != null)
                 guide.Refresher?.RememberPlan(plan);
             return plan;
@@ -224,7 +301,8 @@ public class OptimizeActions
     {
         if (!CanChange() || !HasKind(args))
             return;
-        var snapshot = await service.Pin(Player, args.Kind, args.ItemId);
+        var raw = await service.Pin(Player, args.Kind, args.ItemId);
+        var snapshot = (await GuideAccess.Load(socket)).Filter(raw);
         if (snapshot is { Pinned: true, Status: "ok", Focus: not null } && snapshot.Focus.Kind == args.Kind
             && (args.ItemId.Length == 0 || snapshot.Focus.Id == args.ItemId))
         {
@@ -236,14 +314,22 @@ public class OptimizeActions
             socket.Dialog(db => db.MsgLine("§eCouldn't confirm that focus. §b[Current task]", "/cofl op steps"));
         else
             ShowFocusSteps(snapshot);
-        await Redraw(snapshot);
+        await Redraw(raw);
     }
 
     private async Task ShowSteps(OptimizeArguments args)
     {
         if (args.Kind.Length == 0)
         {
-            ShowFocusSteps(await service.GetFocus(Player));
+            var current = await service.GetFocus(Player);
+            var visible = await GuideAccess.Load(socket);
+            if (visible.Allows(current?.Focus))
+                ShowFocusSteps(current);
+            else
+            {
+                var plan = await service.GetPlan(Player);
+                ShowFocusSteps((await GuideAccess.Load(socket)).Filter(current, plan));
+            }
             return;
         }
         if (args.ItemId.Length == 0)
@@ -365,7 +451,8 @@ public class OptimizeActions
         var names = KindNames();
         var entries = (await preferences)?.Entries ?? new List<RecommendationPreference>();
         var kindNames = await names;
-        socket.Dialog(db => OptimizePlanView.BuildSettings(db, entries, kindNames, DateTime.UtcNow));
+        var visible = await GuideAccess.Load(socket);
+        socket.Dialog(db => OptimizePlanView.BuildSettings(db, entries.Where(e => visible.Allows(e.Kind, e.ItemId)), kindNames, DateTime.UtcNow));
     }
 
     /// <summary>Display names of the kinds, empty when the lookup fails so the raw kind is shown instead.</summary>
@@ -391,7 +478,13 @@ public class OptimizeActions
         var plan = service.GetPlan(Player);
         var kindName = KindName(args.Kind);
         await Task.WhenAll(focus, plan, kindName);
-        var (focusResult, planResult, name) = (await focus, await plan, await kindName);
+        access = await GuideAccess.Load(socket);
+        if (!access.Allows(args.Kind, args.ItemId))
+        {
+            await Say("§7That recommendation is unavailable. Run /cofl op for the latest plan.");
+            return;
+        }
+        var (focusResult, planResult, name) = (access.Filter(await focus), access.Filter(await plan), await kindName);
         var found = Find(focusResult, planResult, args)
             ?? focusResult?.Queue?.FirstOrDefault(item => item?.Id == args.ItemId && item.Kind == args.Kind);
         socket.Dialog(db => MoreMenu(db, args, name, found, focusResult, planResult?.Suppressed?.Count ?? 0));
@@ -408,6 +501,8 @@ public class OptimizeActions
             Button(db, "Steps", $"steps {target}", "See the steps and tools in chat", "§b");
         Button(db, "Until tomorrow", $"snooze {target} 1d", "Hide this for 24 hours", "§e");
         Button(db, $"Never suggest {kindName}", $"disable {args.Kind}", "Turn this kind off, undo it in /cofl op settings", "§c");
+        if (found?.Kind == "active_task" && access.CanClaim && GuideDisplayRenderer.IsSafeId(found.TaskName))
+            Button(db, "Claim", $"claim {found.TaskName}", "Keep this method out of other players' recommendations", "§a");
         if (found?.Actions?.Any(a => a?.Id == RecommendationService.UntilDerpyAction) == true)
             Button(db, "Until Derpy", $"derpy {RecommendationService.DerpyKind}", "Hide this until Derpy takes office, minions that overflow before then stay", "§b");
         if (!string.IsNullOrEmpty(found?.StartAsGoal))
@@ -595,7 +690,8 @@ public class OptimizeActions
     private async Task<Recommendation> FindForDetails(OptimizeArguments args)
     {
         var focus = await service.GetFocus(Player);
-        return Find(focus, null, args) ?? Find(null, await service.GetPlan(Player), args);
+        var item = Find(focus, null, args) ?? Find(null, await service.GetPlan(Player), args);
+        return (await GuideAccess.Load(socket)).Allows(item) ? item : null;
     }
 
     private static Recommendation Find(FocusSnapshot focus, RecommendationPlan plan, OptimizeArguments args)

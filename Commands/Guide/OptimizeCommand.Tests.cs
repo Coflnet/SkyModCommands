@@ -25,6 +25,7 @@ public class OptimizeCommandTests
     private bool devModeBefore;
     private CommandSocket socket = null!;
     private Mock<IRecommendationApi> api = null!;
+    private Mock<IMethodClaims> claims;
     private Mock<IAccountTierManager> tier = null!;
 
     private sealed class CommandSocket : TestSocket
@@ -120,11 +121,15 @@ public class OptimizeCommandTests
         session.UserId = SelfUpdatingValue<string>.CreateNoUpdate("1");
         tier = new Mock<IAccountTierManager>();
         tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.PREMIUM_PLUS);
+        tier.SetupGet(t => t.LastCalculatedExpiresAt).Returns(DateTime.UtcNow.AddDays(1));
         tier.Setup(t => t.HasAtLeast(It.IsAny<AccountTier>())).Returns(true);
         session.TierManager = tier.Object;
         socket.SessionInfo.McName = Player;
         socket.SessionInfo.VerifiedMc = true;
         api = new Mock<IRecommendationApi>();
+        claims = new Mock<IMethodClaims>();
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string>());
+        socket.AddService(claims.Object);
         socket.AddService(new RecommendationService(api.Object, NullLogger<RecommendationService>.Instance));
         socket.SetupVersion("2.0.0");
         InstallGuide();
@@ -148,15 +153,227 @@ public class OptimizeCommandTests
     }
 
     [Test]
-    public async Task NonPremPlusUsersGetThePurchasePrompt()
+    public async Task BelowPremiumUsersGetThePurchasePrompt()
     {
-        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.PREMIUM);
+        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.STARTER_PREMIUM);
 
         await Run("skip forge forge:collect");
 
-        socket.AllText.Should().Contain("premium plus");
-        socket.AllParts.Should().Contain(p => p.onClick == "/cofl purchase premium_plus" || (p.onClick ?? "").Contains("premium_plus"));
+        socket.AllText.Should().Contain("premium user");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl purchase premium" || (p.onClick ?? "").Contains("purchase premium"));
         api.VerifyNoOtherCalls();
+    }
+
+    private void Premium()
+    {
+        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.PREMIUM);
+        tier.Setup(t => t.HasAtLeast(It.IsAny<AccountTier>())).Returns<AccountTier>(t => t <= AccountTier.PREMIUM);
+    }
+
+    private static Recommendation Mining() => new()
+    {
+        Kind = "active_task", Id = "active_task:Mithril Mining", Title = "Mine Mithril", TaskName = "Mithril Mining",
+        Steps = [new() { Text = "Go to the mines" }]
+    };
+
+    private static RecommendationPlan MiningPlan() => new()
+    {
+        ActiveTask = Mining(),
+        ActiveTaskAlternatives = [new() { Kind = "active_task", Id = "active_task:Wheat", Title = "Farm wheat", TaskName = "Wheat" }],
+        Companions = [new() { Kind = "pet_companion", Id = "pet_companion:Mithril Mining", Title = "Pet for mining" }],
+        Investments = [
+            new() { Kind = "upgrade_stat", Id = "upgrade_stat:Mithril Mining:x", Title = "Buy a drill", TaskName = "Mithril Mining" },
+            new() { Kind = "upgrade_modifier", Id = "upgrade_modifier:Mithril Mining:x", Title = "Reforge drill" },
+            new() { Kind = "task_unlock", Id = "task_unlock:Mithril Mining", Title = "Unlock mines" },
+            new() { Kind = "minion_setup", Id = "minion_setup:fuel", Title = "Refuel minions" }
+        ],
+        Scans = [new() { Kind = "upgrade_stat", Id = "upgrade_stat:scan", Title = "Scan stats", TaskName = "Mithril Mining" }],
+        Suppressed = [new() { Kind = "upgrade_modifier", ItemId = "upgrade_modifier:Mithril Mining:y", Title = "Hidden drill", Reason = "disabled" }]
+    };
+
+    [Test]
+    public async Task PremiumGetsAdvisorAndNormalInvestmentsWithoutTheUpgradeSystem()
+    {
+        Premium();
+        SetupPlans(() => Task.FromResult(MiningPlan()));
+
+        await Run("");
+
+        GuideGate.IsActive(socket).Should().BeTrue();
+        socket.AllText.Should().Contain("Mine Mithril").And.Contain("Refuel minions").And.Contain("Pet for mining")
+            .And.NotContain("drill").And.NotContain("Unlock mines").And.NotContain("Scan stats").And.NotContain("[Claim]");
+        socket.AllParts.Should().NotContain(p => (p.onClick ?? "").Contains("upgrade_"));
+    }
+
+    [TestCase("steps upgrade_stat upgrade_stat:scan")]
+    [TestCase("focus task_unlock task_unlock:Mine")]
+    [TestCase("enable upgrade_modifier")]
+    [TestCase("claim Mithril Mining")]
+    public async Task PremiumCannotInvokePremiumPlusActionsDirectly(string command)
+    {
+        Premium();
+        await Run(command);
+        socket.AllText.Should().Contain("premium plus");
+        claims.VerifyNoOtherCalls();
+        api.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task ClaimUsesExactPublicActiveNameAndCoflnetAccountUntilTierExpiry()
+    {
+        var expiry = DateTime.UtcNow.AddDays(2);
+        tier.Setup(t => t.GetCurrentTierWithExpire(false)).ReturnsAsync((AccountTier.PREMIUM_PLUS, expiry));
+        var tasks = new Mock<ITaskApi>();
+        tasks.Setup(t => t.TaskPlayerIdResultsGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync([
+            new() { Name = "Mithril Mining", Type = TaskType.NUMBER_0, IsAccessible = true, ProfitPerHour = 1000 },
+            new() { Name = "Forge", Type = TaskType.NUMBER_1, IsAccessible = true, ProfitPerHour = 1000 },
+            new() { Name = "Passive", Type = TaskType.NUMBER_0, MostlyPassive = true, IsAccessible = true, ProfitPerHour = 1000 }
+        ]);
+        socket.AddService(new TaskService(tasks.Object, NullLogger<TaskService>.Instance));
+        claims.Setup(c => c.Claim("1", "Mithril Mining", expiry)).ReturnsAsync(true);
+        await Run("claim Mithril");
+        await Run("claim Forge");
+        await Run("claim Passive");
+        claims.VerifyNoOtherCalls();
+
+        await Run("claim mithril mining");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl op release");
+        // A different linked Minecraft account still uses the original Coflnet reservation.
+        socket.SessionInfo.McName = "SecondProfile";
+        socket.SessionInfo.McUuid = Guid.NewGuid().ToString("N");
+        tasks.Setup(t => t.TaskPlayerIdResultsGetAsync("SecondProfile", 0, It.IsAny<CancellationToken>())).ReturnsAsync([
+            new() { Name = "Wheat", Type = TaskType.NUMBER_0, IsAccessible = true, ProfitPerHour = 1000 }
+        ]);
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string> { ["Mithril Mining"] = "1" });
+        await Run("claim Wheat");
+        claims.Verify(c => c.Claim("1", "Wheat", expiry), Times.Once);
+        claims.Verify(c => c.Owners(), Times.Once);
+        socket.AllText.Should().Contain("already claimed").And.Contain("Mithril Mining");
+        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.NONE);
+        await Run("release");
+        claims.Verify(c => c.Claim("1", "Mithril Mining", expiry), Times.Once);
+        claims.Verify(c => c.Release("1"), Times.Once);
+        claims.VerifyNoOtherCalls();
+        api.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task OtherOwnersMethodIsAbsentFromPlanCachedFallbackStepsAndPin()
+    {
+        var plan = MiningPlan();
+        Guide.Refresher.RememberPlan(plan);
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string> { ["Mithril Mining"] = "2" });
+        var late = new TaskCompletionSource<RecommendationPlan>();
+        Guide.PlanFirstAnswerDelay = TimeSpan.FromMilliseconds(1);
+        SetupPlans(() => late.Task, () => Task.FromResult(plan));
+        await Run("");
+        socket.AllText.Should().Contain("Farm wheat").And.NotContain("Mithril").And.NotContain("drill")
+            .And.NotContain("Unlock mines").And.NotContain("Scan stats").And.NotContain("Pet for mining");
+        late.SetResult(plan);
+        await Run("steps active_task active_task:Mithril Mining");
+        await Run("focus active_task active_task:Mithril Mining");
+        socket.AllText.Should().NotContain("Mithril");
+        api.Verify(a => a.RecommendationPlayerPlayerIdFocusPutAsync(Player, It.IsAny<FocusPin>(), 0, It.IsAny<CancellationToken>()), Times.Never);
+        plan.ActiveTask.Title.Should().Be("Mine Mithril");
+    }
+
+    [Test]
+    public async Task ClaimButtonBecomesReleaseForOwnerAndPreservesUpgrades()
+    {
+        SetupPlans(() => Task.FromResult(MiningPlan()));
+        await Run("");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl op claim Mithril Mining");
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string> { ["Mithril Mining"] = "1" });
+        await Run("");
+        socket.DialogText(1).Should().Contain("[Release]").And.Contain("Buy a drill").And.Contain("Mine Mithril").And.NotContain("[Claim]");
+    }
+
+    [Test]
+    public async Task NewClaimRemovesPinnedHudAndSlimQueueEntriesWithoutANewRevision()
+    {
+        var focus = new FocusSnapshot
+        {
+            Status = "ok", Pinned = true, Revision = 14, Focus = Mining(),
+            Queue = [new() { Kind = "active_task", Id = "active_task:Wheat", Title = "Farm wheat" },
+                new() { Kind = "active_task", Id = "active_task:Fishing", Title = "Fish" }]
+        };
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(focus);
+        SetupPlans(() => Task.FromResult(MiningPlan()));
+        await Run("on");
+        var refresher = Guide.Refresher;
+        refresher.LastFocus.Focus.TaskName.Should().Be("Mithril Mining");
+        var owners = new Dictionary<string, string> { ["Mithril Mining"] = "2", ["Fishing"] = "3" };
+        await refresher.Restrict(GuideAccess.For(socket, owners));
+        refresher.LastFocus.Focus.Title.Should().Be("Farm wheat");
+        refresher.LastFocus.Pinned.Should().BeFalse();
+        refresher.LastFocus.Queue.Should().BeEmpty();
+        claims.Setup(c => c.Owners()).ReturnsAsync(owners);
+        await Run("steps");
+        socket.AllText.Should().Contain("Farm wheat").And.NotContain("Mithril");
+        await refresher.RefreshNow();
+        refresher.LastFocus.Focus.Title.Should().Be("Farm wheat");
+    }
+
+    [Test]
+    public async Task ClaimDuringFirstHudReadWinsOverItsStaleOwnerList()
+    {
+        var pending = new TaskCompletionSource<IReadOnlyDictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        claims.Setup(c => c.Owners()).Returns(pending.Task);
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Status = "ok", Focus = Mining() });
+        SetupPlans(() => Task.FromResult(MiningPlan()));
+
+        var draw = Run("on");
+        await WaitFor(() => claims.Invocations.Count > 0);
+        var restrict = Guide.Refresher.Restrict(GuideAccess.For(socket, new Dictionary<string, string> { ["Mithril Mining"] = "2" }));
+        pending.SetResult(new Dictionary<string, string>());
+        await Task.WhenAll(draw, restrict);
+        Guide.Refresher.LastFocus.Focus.Title.Should().Be("Farm wheat");
+    }
+
+    [Test]
+    public async Task ClaimDuringChatReadAndReleaseRecheckTheSamePlan()
+    {
+        var plan = MiningPlan();
+        var pending = new TaskCompletionSource<RecommendationPlan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetupPlans(() => pending.Task);
+        var read = Run("");
+        await WaitFor(() => api.Invocations.Count > 0);
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string> { ["Mithril Mining"] = "2", ["Wheat"] = "3" });
+        pending.SetResult(plan);
+        await read;
+        socket.AllText.Should().NotContain("Mithril").And.NotContain("wheat");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl task unlocked");
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string>());
+        await Run("");
+        socket.DialogText(1).Should().Contain("Mine Mithril");
+    }
+
+    [Test]
+    public async Task PremiumGetsVisibleFocusWhenOldPinWasAnUpgrade()
+    {
+        Premium();
+        var plan = MiningPlan();
+        var focus = new FocusSnapshot { Status = "ok", Pinned = true, Focus = plan.Investments[0], Queue = [Mining()] };
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync(Player, 0, It.IsAny<CancellationToken>())).ReturnsAsync(focus);
+        SetupPlans(() => Task.FromResult(plan));
+        await Run("on");
+        Guide.Refresher.LastFocus.Focus.Kind.Should().Be("active_task");
+        await Run("steps");
+        socket.AllText.Should().Contain("Go to the mines").And.NotContain("drill");
+    }
+
+    [Test]
+    public async Task RefinedPlanOffersTaskListWhenAllActiveMethodsAreReserved()
+    {
+        Guide.PlanRefineDelay = TimeSpan.FromMilliseconds(1);
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string> { ["Mithril Mining"] = "2", ["Wheat"] = "3" });
+        SetupPlans(() => Task.FromResult(PendingPlan()), () => Task.FromResult(MiningPlan()));
+
+        await Run("");
+        await WaitFor(() => socket.DialogCount == 2);
+        socket.AllText.Should().NotContain("Mithril").And.NotContain("wheat");
+        socket.AllParts.Should().Contain(p => p.onClick == "/cofl task unlocked");
     }
 
     [Test]
@@ -1248,14 +1465,14 @@ public class OptimizeCommandTests
     }
 
     [Test]
-    public async Task Buy_NonPremPlus_GetsThePurchasePromptAndNoAuction()
+    public async Task Buy_BelowPremium_GetsThePurchasePromptAndNoAuction()
     {
         SetupBuy();
-        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.PREMIUM);
+        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.STARTER_PREMIUM);
 
         await Run("buy PET_BEE COMMON");
 
-        socket.AllText.Should().Contain("premium plus");
+        socket.AllText.Should().Contain("premium user");
         auctions.VerifyNoOtherCalls();
         socket.Executed.Should().BeEmpty();
     }
@@ -1622,13 +1839,13 @@ public class OptimizeCommandTests
     }
 
     [Test]
-    public async Task DerpyNeedsPremPlus()
+    public async Task DerpyNeedsPremium()
     {
-        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.PREMIUM);
+        tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.STARTER_PREMIUM);
 
         await Run("derpy minion_collect");
 
-        socket.AllText.Should().Contain("premium plus");
+        socket.AllText.Should().Contain("premium user");
         api.VerifyNoOtherCalls();
     }
 

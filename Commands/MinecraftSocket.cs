@@ -35,6 +35,9 @@ namespace Coflnet.Sky.Commands.MC
         internal static System.Collections.Generic.IEnumerable<MinecraftSocket> GetActiveSockets(string userId) =>
             ActiveSockets.Keys.Where(s => !s.IsClosed && s.sessionLifesycle?.AccountInfo?.Value?.UserId == userId);
 
+        internal static IEnumerable<MinecraftSocket> ActiveGuides =>
+            ActiveSockets.Keys.Where(s => !s.IsClosed && s.SessionInfo.Guide?.Refresher != null);
+
         public SessionInfo SessionInfo { get; } = new SessionInfo();
 
         public FlipSettings Settings

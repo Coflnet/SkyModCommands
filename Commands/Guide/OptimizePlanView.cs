@@ -18,20 +18,22 @@ public static class OptimizePlanView
     public const string DefaultOffReason = "default_off";
 
     public static DialogBuilder BuildPlan(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice,
-        bool refreshing = false)
+        bool refreshing = false, bool canClaim = false, string ownMethod = null)
     {
         db.MsgLine("§6§lWhat to do next", null, "Click an entry to focus on it");
         if (plan == null)
             return db.MsgLine("§eYour plan is unavailable. §b[Retry]", Command);
+        if (ownMethod != null)
+            db.MsgLine($"§aYour exclusive method §f{ownMethod} §b[Release]", $"{Command} release", "Allow other players to see this recommendation again");
         var shown = Section(db, "Checklist", plan.Checklist, formatPrice);
-        shown |= ActiveTaskSection(db, plan, formatPrice);
+        shown |= ActiveTaskSection(db, plan, formatPrice, canClaim);
         shown |= Section(db, "Investments", plan.Investments, formatPrice);
         shown |= Section(db, "Scans", plan.Scans, formatPrice);
         var pending = GuideRefresher.IsPending(plan);
         if (!ShowMissingAdvice(db, plan) && !shown && !pending)
             db.MsgLine(GuideDisplayRenderer.IdleText);
         if (pending)
-            db.MsgLine(CalculatingText, null, "Your best active task and upgrades are still being calculated, they follow here in a few seconds");
+            db.MsgLine(CalculatingText, null, "Your remaining suggestions will appear here in a few seconds");
         if (refreshing)
             db.MsgLine(RefreshingText);
         SuppressedSection(db, plan.Suppressed);
@@ -54,10 +56,10 @@ public static class OptimizePlanView
     public const string CalculatingText = "§7Calculating more…";
 
     /// <summary>The parts that needed the full task list, sent once the server finished them.</summary>
-    public static DialogBuilder BuildRefined(DialogBuilder db, RecommendationPlan plan, RecommendationPlan initial, Func<double, string> formatPrice)
+    public static DialogBuilder BuildRefined(DialogBuilder db, RecommendationPlan plan, RecommendationPlan initial, Func<double, string> formatPrice, bool canClaim = false)
     {
         db.MsgLine("§6§lMore for you", null, "Calculated after your plan was shown");
-        var shown = ActiveTaskSection(db, plan, formatPrice);
+        var shown = ActiveTaskSection(db, plan, formatPrice, canClaim);
         shown |= Section(db, "Investments", NewItems(plan.Investments, initial.Investments), formatPrice);
         shown |= Section(db, "Scans", NewItems(plan.Scans, initial.Scans), formatPrice);
         if (!ShowMissingAdvice(db, plan) && !shown)
@@ -104,30 +106,30 @@ public static class OptimizePlanView
         return string.IsNullOrEmpty(entry.ItemId) ? kind : $"{kind}: {entry.ItemId}";
     }
 
-    private static bool Section(DialogBuilder db, string title, List<Recommendation> items, Func<double, string> formatPrice)
+    private static bool Section(DialogBuilder db, string title, List<Recommendation> items, Func<double, string> formatPrice, bool canClaim = false)
     {
         if (items == null || items.Count == 0)
             return false;
         db.MsgLine($"§e{title}");
         foreach (var item in items.Take(MaxLinesPerSection))
-            ItemLine(db, item, formatPrice, "§7- ");
+            ItemLine(db, item, formatPrice, "§7- ", canClaim);
         return true;
     }
 
-    private static bool ActiveTaskSection(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice)
+    private static bool ActiveTaskSection(DialogBuilder db, RecommendationPlan plan, Func<double, string> formatPrice, bool canClaim)
     {
         if (plan.ActiveTask != null)
         {
             db.MsgLine("§eActive task");
-            ItemLine(db, plan.ActiveTask, formatPrice, "§7- ");
+            ItemLine(db, plan.ActiveTask, formatPrice, "§7- ", canClaim);
             foreach (var companion in plan.Companions ?? new List<Recommendation>())
                 ItemLine(db, companion, formatPrice, "§7   + ");
         }
-        var alternatives = Section(db, "Other active tasks", plan.ActiveTaskAlternatives, formatPrice);
+        var alternatives = Section(db, "Other active tasks", plan.ActiveTaskAlternatives, formatPrice, canClaim);
         return plan.ActiveTask != null || alternatives;
     }
 
-    private static void ItemLine(DialogBuilder db, Recommendation item, Func<double, string> formatPrice, string prefix)
+    private static void ItemLine(DialogBuilder db, Recommendation item, Func<double, string> formatPrice, string prefix, bool canClaim = false)
     {
         var text = new StringBuilder($"{prefix}§f{item.Title}");
         text.Append(GuideDisplayRenderer.ValueSegment(item, formatPrice));
@@ -141,6 +143,8 @@ public static class OptimizePlanView
         db.Msg(text.ToString(), click, hover);
         if (click != null)
             db.Msg(" §b[Steps]", $"{Command} steps {item.Kind} {item.Id}", "See the steps and tools in chat");
+        if (canClaim && item.Kind == "active_task" && GuideDisplayRenderer.IsSafeId(item.TaskName))
+            db.Msg(" §a[Claim]", $"{Command} claim {item.TaskName}", "Keep this method out of other players' recommendations until you release it or Premium+ expires. Tracking stays visible.");
         db.LineBreak();
     }
 

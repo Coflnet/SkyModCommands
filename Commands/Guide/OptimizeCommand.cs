@@ -3,8 +3,10 @@ using Coflnet.Sky.ModCommands.Services;
 
 namespace Coflnet.Sky.Commands.MC;
 
-[CommandDescription("Shows what to do next for profit (prem+)",
+[CommandDescription("Shows what to do next for profit (Premium, upgrades and claims with Premium+)",
     "/cofl op - the whole plan: checklist, active task, investments, scans and hidden entries, also turns the HUD display on (off with /cofl op off)",
+    "/cofl op claim <method> - reserve one active method until Premium+ expires, tracking stays visible",
+    "/cofl op release - make your method available to others again",
     "/cofl op focus <kind> <id> - do this first, unpin to go back",
     "/cofl op steps [<kind> <id>] - show the current or selected recommendation's steps and tools in chat",
     "/cofl op skip|snooze|more <kind> <id> [duration] - hide something for a while or open more choices",
@@ -18,7 +20,9 @@ public class OptimizeCommand : McCommand
 
     public override async Task Execute(MinecraftSocket socket, string arguments)
     {
-        if (!await socket.ReguirePremPlus())
+        var parsed = OptimizeArguments.Parse(Convert<string>(arguments));
+        // A verified owner can relinquish a reservation even after a downgrade.
+        if ((parsed.Verb != "release" || socket.sessionLifesycle?.UserId?.Value == null) && !await socket.RequirePremium())
             return;
         if (!GuideGate.IsVerified(socket))
         {
@@ -26,7 +30,8 @@ public class OptimizeCommand : McCommand
                 "/cofl verify", "Verify your Minecraft account"));
             return;
         }
-        var parsed = OptimizeArguments.Parse(Convert<string>(arguments));
+        if ((parsed.Verb == "claim" || GuideAccess.IsUpgrade(parsed.Kind)) && !await socket.ReguirePremPlus())
+            return;
         await new OptimizeActions(socket).Run(parsed);
     }
 }

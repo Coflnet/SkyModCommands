@@ -18,6 +18,9 @@ public class GuideGateTests
     private static Mock<IMinecraftSocket> Socket(string version, bool hidden)
     {
         var socket = new Mock<IMinecraftSocket>();
+        var claims = new Mock<IMethodClaims>();
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string>());
+        socket.Setup(s => s.GetService<IMethodClaims>()).Returns(claims.Object);
         socket.SetupGet(s => s.Version).Returns(version);
         socket.SetupGet(s => s.SessionInfo).Returns(new SessionInfo { McName = "Ekwav" });
         socket.SetupGet(s => s.Settings).Returns(new FlipSettings { ModSettings = new ModSettings { HideAdvisorDisplay = hidden } });
@@ -32,7 +35,7 @@ public class GuideGateTests
     }
 
     [Test]
-    public void SessionsWithoutPremiumPlusAreNeverActive()
+    public void SessionsWithoutPremiumAreNeverActive()
     {
         GuideGate.IsActive(Socket("2.0.0", false).Object).Should().BeFalse("there is no tier manager yet");
     }

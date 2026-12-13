@@ -11,7 +11,7 @@ public enum GuideChoice
     Off
 }
 
-/// <summary>Who gets the advisor display: prem+ with a supported mod and verified account, opted in, not hidden in the settings.</summary>
+/// <summary>Who gets the advisor display: Premium with a supported mod and verified account, opted in, not hidden in the settings.</summary>
 public static class GuideGate
 {
     /// <summary>
@@ -21,13 +21,17 @@ public static class GuideGate
     public const bool DefaultOn = false;
 
     public static bool HasPremPlus(IMinecraftSocket socket)
-        => socket.sessionLifesycle?.TierManager?.HasAtLeast(AccountTier.PREMIUM_PLUS) == true;
+        => HasTier(socket, AccountTier.PREMIUM_PLUS);
+
+    private static bool HasTier(IMinecraftSocket socket, AccountTier tier)
+        => socket.sessionLifesycle?.TierManager is { } manager && manager.HasAtLeast(tier)
+            && manager.LastCalculatedExpiresAt > System.DateTime.UtcNow;
 
     public static bool IsHidden(IMinecraftSocket socket) => socket.Settings?.ModSettings?.HideAdvisorDisplay == true;
 
-    /// <summary>Passes the prem+/mod/verified requirements, whether the user opted in is not looked at.</summary>
+    /// <summary>Passes the Premium/mod/verified requirements, whether the user opted in is not looked at.</summary>
     public static bool IsEligible(IMinecraftSocket socket)
-        => BazaarOrderDisplay.Supports(socket) && HasPremPlus(socket) && IsVerified(socket);
+        => BazaarOrderDisplay.Supports(socket) && HasTier(socket, AccountTier.PREMIUM) && IsVerified(socket);
 
     public static bool IsActive(IMinecraftSocket socket)
         => IsEligible(socket) && !IsHidden(socket) && IsOptedIn(DefaultOn, socket.SessionInfo?.Guide?.Choice);

@@ -237,25 +237,54 @@ public class GuideRefresher
         // The lock is released once the focus is applied, a slow plan read must not queue a focus push behind it.
         // The plan never touches the display, so it cannot overwrite a newer focus.
         planRead = LearnNextEvent(player);
-        var snapshot = known ?? await GetFocus(player);
-        Apply(snapshot);
-    }
-
-    private async Task<FocusSnapshot> GetFocus(string player)
-    {
         try
         {
-            var snapshot = await service().GetFocus(player)
+            var snapshot = known ?? await service().GetFocus(player)
                 ?? throw new InvalidOperationException("the recommendation service returned no focus snapshot");
+            var access = await GuideAccess.Load(socket);
             FocusBackoff.Succeeded();
             slot.ConfirmAdvisorFresh();
-            return snapshot;
+            ApplyVisible(snapshot, access);
         }
         catch
         {
-            FocusBackoff.Failed(clock());
+            // The ping consumed the scheduled claim check. Retry after backoff even if the player stays idle.
+            var retryAt = clock() + FocusBackoff.Failed(clock());
+            lock (sync)
+                focusRefreshAt = retryAt;
             throw;
         }
+    }
+
+    // A reservation or downgrade can hide the existing display without changing PlayerState's revision.
+    internal async Task Restrict(GuideAccess access, bool downgrade = false)
+    {
+        // Wait for any pre-claim snapshot in flight, including the first one of a new session.
+        await running.WaitAsync();
+        try
+        {
+            if (LastFocus is { } current && !access.Allows(current))
+                ApplyVisible(current, access, downgrade);
+        }
+        finally { running.Release(); }
+        StartFollowUp();
+    }
+
+    private void ApplyVisible(FocusSnapshot snapshot, GuideAccess access, bool downgrade = false)
+    {
+        // A downgrade only removes upgrades. Don't restore any previously filtered methods from the raw plan.
+        var visible = access.Filter(snapshot, downgrade ? null : PlanNoOlderThan(PlanInterval));
+        Apply(visible);
+        // Also pick up expiry and missed Pub/Sub events for an idle player before the HUD is re-sent.
+        if (visible != snapshot || IsMethod(snapshot.Focus) || snapshot.Queue?.Any(IsMethod) == true)
+        {
+            var checkAt = clock() + PlanInterval;
+            lock (sync)
+                if (focusRefreshAt == null || focusRefreshAt > checkAt)
+                    focusRefreshAt = checkAt;
+        }
+
+        static bool IsMethod(Recommendation item) => item?.TaskName != null || item?.Kind == "active_task";
     }
 
     private void Apply(FocusSnapshot snapshot)
@@ -264,12 +293,12 @@ public class GuideRefresher
         RememberRefreshAt(snapshot);
         var dto = GuideDisplayRenderer.Render(snapshot, socket.FormatPrice, exhausted);
         var hash = GuideDisplayRenderer.Hash(dto);
+        LastFocus = snapshot;
         if (snapshot.Revision == lastRevision && hash == lastHash)
         {
             highlights.Update(snapshot, slot.IsShowingAdvisor);
             return;
         }
-        LastFocus = snapshot;
         lastRevision = snapshot.Revision;
         lastHash = hash;
         slot.SetAdvisor(dto, GuideDisplayRenderer.Summary(snapshot, socket.FormatPrice, exhausted));

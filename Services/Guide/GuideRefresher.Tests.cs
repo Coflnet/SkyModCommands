@@ -41,6 +41,9 @@ public class GuideRefresherTests
         api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new RecommendationPlan { NextEventAt = nextEvent });
         var socket = new Mock<IMinecraftSocket>();
+        var claims = new Mock<IMethodClaims>();
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string>());
+        socket.Setup(s => s.GetService<IMethodClaims>()).Returns(claims.Object);
         socket.SetupGet(s => s.Version).Returns("2.0.0");
         socket.SetupGet(s => s.SessionInfo).Returns(new SessionInfo { McName = "Ekwav" });
         socket.Setup(s => s.FormatPrice(It.IsAny<double>())).Returns<double>(p => p.ToString("N0"));
@@ -65,6 +68,26 @@ public class GuideRefresherTests
 
         sent.Should().ContainSingle();
         sent[0].data.Should().Contain("Kat is done");
+    }
+
+    [Test]
+    public async Task IdleMethodCheckRetriesAfterAFailedRead()
+    {
+        snapshot.Focus = new Recommendation { Kind = "active_task", Id = "active_task:Wheat", Title = "Farm wheat" };
+        await Activity();
+        now = now.AddMinutes(5);
+        var focus = api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()));
+        focus.ThrowsAsync(new TimeoutException());
+        refresher.Tick().Should().BeTrue();
+        await refresher.Idle;
+        refresher.Tick().Should().BeFalse();
+
+        now = now.AddMinutes(1);
+        api.Setup(a => a.RecommendationPlayerPlayerIdFocusGetAsync("Ekwav", 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusSnapshot { Status = "idle", Revision = 2 });
+        refresher.Tick().Should().BeTrue();
+        await refresher.Idle;
+        refresher.LastFocus.Status.Should().Be("idle");
     }
 
     [Test]

@@ -71,7 +71,8 @@ public class TaskCommand : ReadOnlyListCommand<TaskResult>
         // instead of the player's own (see SkyPlayerState's TaskExecutionService.BuildParameters).
         await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
         var results = await socket.GetService<TaskService>().GetResults(socket.SessionInfo.McName);
-        var prepared = results.Select(r => PrepareTaskResult(r, r.Name)).ToList();
+        var access = await GuideAccess.Load(socket);
+        var prepared = results.Where(r => access.AllowsMethod(r.Name)).Select(r => PrepareTaskResult(r, r.Name)).ToList();
         // the tier is only looked up for the unlocked view, the normal list never needs it
         var hasStarter = !IsUnlockedView(val) || socket.sessionLifesycle.TierManager.HasAtLeast(AccountTier.STARTER_PREMIUM);
         return BuildView(prepared, val, hasStarter);

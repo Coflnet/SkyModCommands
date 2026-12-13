@@ -42,6 +42,9 @@ public class TaskCommandSessionIdTests
         socket.SessionInfo.McUuid = PlayerUuid;
         socket.SessionInfo.VerifiedMc = true;
         socket.AddService(new PlayerDataAccess(Mock.Of<McConnect.Api.IConnectApi>()));
+        var claims = new Mock<IMethodClaims>();
+        claims.Setup(c => c.Owners()).ReturnsAsync(new Dictionary<string, string> { ["Reserved"] = "other" });
+        socket.AddService(claims.Object);
         var taskApi = new Mock<ITaskApi>();
         socket.AddService(new TaskService(taskApi.Object, NullLogger<TaskService>.Instance));
         return (socket, taskApi);
@@ -52,12 +55,12 @@ public class TaskCommandSessionIdTests
     {
         var (socket, taskApi) = MakeSocket();
         taskApi.Setup(a => a.TaskPlayerIdResultsGetAsync(PlayerName, It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<TaskResult> { new() { Name = "Forge", ProfitPerHour = 1000 } });
+            .ReturnsAsync(new List<TaskResult> { new() { Name = "Forge", ProfitPerHour = 1000 }, new() { Name = "Reserved", ProfitPerHour = 5000 } });
 
         var getElements = typeof(TaskCommand).GetMethod("GetElements", BindingFlags.NonPublic | BindingFlags.Instance);
         var results = await (Task<IEnumerable<TaskResult>>)getElements.Invoke(new TaskCommand(), new object[] { socket, "" });
 
-        results.Should().ContainSingle();
+        results.Should().ContainSingle().Which.Name.Should().Be("Forge");
         taskApi.Verify(a => a.TaskPlayerIdResultsGetAsync(PlayerName, It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
         taskApi.Verify(a => a.TaskPlayerIdResultsGetAsync(PlayerUuid, It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never,
             "player state is keyed by name, not uuid - sending the uuid used to silently return an empty state");

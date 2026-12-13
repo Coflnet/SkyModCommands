@@ -11,7 +11,8 @@ namespace Coflnet.Sky.Commands.MC.Tasks;
     "Usage: /cofl taskclaim <task name>",
     "Claiming tells the tracker which task you are doing,",
     "improving the estimate and the live doer count.",
-    "Use /cofl taskclaim none to clear it.")]
+    "Use /cofl taskclaim none to clear it.",
+    "For an exclusive recommendation, use /cofl op claim <method> with Premium+.")]
 public class TaskClaimCommand : McCommand
 {
     public override async Task Execute(MinecraftSocket socket, string arguments)

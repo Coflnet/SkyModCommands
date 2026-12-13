@@ -150,6 +150,8 @@ public class Startup
         services.AddSingleton<PlayerState.Client.Api.ITaskApi>(s =>
             new PlayerState.Client.Api.TaskApi(Configuration["PLAYERSTATE_BASE_URL"]));
         services.AddSingleton<RecommendationService>();
+        services.AddSingleton<IMethodClaims, MethodClaims>();
+        services.AddHostedService<ClaimListener>();
         services.AddSingleton<PlayerState.Client.Api.IRecommendationApi>(s =>
             new PlayerState.Client.Api.RecommendationApi(Configuration["PLAYERSTATE_BASE_URL"]));
         services.AddSingleton<RedisFlipMatchTracker>();
