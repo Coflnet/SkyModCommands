@@ -78,7 +78,7 @@ public class HotkeyCommand : McCommand
             return;
         }
         var instaSell = SniperClient.InstaSellPrice(price);
-        var lbinAuction = await GetAuction(socket, price.Lbin.AuctionId);
+        var lbinAuction = await TryGetAuction(socket, price.Lbin.AuctionId);
         // The lowball offer relies on locating the item in the player's inventory.
         // If that lookup fails (e.g. the player state database is unavailable) we still
         // want to show the rest of the item info, so the offer is just disabled.
@@ -142,6 +142,26 @@ public class HotkeyCommand : McCommand
         var filterTask = RequestFilters(socket, auction);
         var filterLinkTask = GetLinkFromFilters(auction, filterTask);
         return filterLinkTask;
+    }
+
+    /// <summary>
+    /// The lowest bin auction is optional decoration, a failing lookup must not hide the rest of the dialog.
+    /// </summary>
+    internal static async Task<SaveAuction?> TryGetAuction(MinecraftSocket socket, long uid)
+    {
+        try
+        {
+            return await GetAuction(socket, uid);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            socket.Error(e, "Failed to load lowest bin auction");
+            return null;
+        }
     }
 
     private static async Task<SaveAuction?> GetAuction(MinecraftSocket socket, long uid)
