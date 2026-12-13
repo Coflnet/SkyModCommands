@@ -21,6 +21,11 @@ public class HotkeyCommand : McCommand
     /// Enchantments worth less than this (or without any bazaar price, eg. from the enchantment table) are left out of the item link
     /// </summary>
     public const int MinEnchantValueForLink = 50_000;
+    /// <summary>
+    /// Bound for the optional lookups (lowest bin, inventory, filter link) so none of them can delay the price reply.
+    /// No cancellation token reaches them, so a cancellation is an http client timeout and degrades like any other failure.
+    /// </summary>
+    private static readonly TimeSpan OptionalLookupTimeout = TimeSpan.FromSeconds(5);
 
     public override async Task Execute(MinecraftSocket socket, string arguments)
     {
@@ -42,7 +47,7 @@ public class HotkeyCommand : McCommand
         }
         if (parts[0] == "openitemmarket")
         {
-            bool isBazaar = await IsOnBazaar(socket, auction.Tag);
+            bool isBazaar = await TryIsOnBazaar(socket, auction.Tag);
             var marketCommand = isBazaar ? $"/bz {auction.ItemName}" : $"/ahs {auction.ItemName}";
             socket.ExecuteCommand(marketCommand);
             return;
@@ -65,53 +70,128 @@ public class HotkeyCommand : McCommand
         var valuesTask = sniperService.GetPrices([auction]);
         Task<string> filterLinkTask = GetLinkWithFilters(socket, auction);
 
-        // Timeout after 8 seconds — price lookups should be near-instant.
-        // Longer waits block the WebSocket connection and freeze the user's mod UI.
-        Sniper.Client.Model.PriceEstimate price;
+        var price = await TryGetPrice(socket, valuesTask);
+        if (price == null)
+            return;
+        // The optional lookups run concurrently so their bounds don't add up.
+        var lbinTask = TryGetAuction(socket, price.Lbin.AuctionId);
+        // The lowball offer relies on locating the item in the player's inventory.
+        // If that lookup fails (e.g. the player state database is unavailable) we still
+        // want to show the rest of the item info, so the offer is just disabled.
+        var inventoryResultTask = TryGetItemIndex(socket, auction, inventoryTask);
+        var filterLinkResultTask = TryGetFilterLink(socket, auction, filterLinkTask);
+        await Task.WhenAll(lbinTask, inventoryResultTask, filterLinkResultTask);
+
+        SendValueDialog(socket, price, await lbinTask, await inventoryResultTask, await filterLinkResultTask);
+    }
+
+    private static void SendValueDialog(MinecraftSocket socket, Sniper.Client.Model.PriceEstimate price, SaveAuction? lbinAuction,
+        (int index, bool available) inventory, (string Label, string Url, string Hover) filterLink)
+    {
+        // a listed but never sold item has no median, the median based lines would advise a price of 0
+        var hasSales = price.Median > 0;
+        var formattedInstasell = socket.FormatPrice(SniperClient.InstaSellPrice(price).Item1);
+        socket.Dialog(db => db
+            .If(() => hasSales, d => d.MsgLine($"The value of this item is {McColorCodes.AQUA}{socket.FormatPrice(price.Median)}", null,
+                $"Took into account these modifiers:\n{price.MedianKey}"))
+            .If(() => !hasSales, d => d.MsgLine($"{McColorCodes.GRAY}No sales data for this item yet, so there is no value estimate"))
+            .If(() => inventory.index != -1, d => d.CoflCommandButton<LowballCommand>($"{McColorCodes.GREEN}Offer this item to a lowballer", $"offer {inventory.index}", "Click to offer this item to lowballers").LineBreak())
+            .If(() => !inventory.available, d => d.MsgLine($"{McColorCodes.GRAY}{McColorCodes.STRIKE}Offer this item to a lowballer{McColorCodes.RESET}{McColorCodes.GRAY} (temporarily unavailable)", null,
+                "Could not load your inventory right now,\nso lowball offers are unavailable for this item.\nPlease try again later.").LineBreak())
+            .If(() => price.Lbin.AuctionId != 0 && lbinAuction != null, d => d
+                .MsgLine($"Lowest bin sits at {McColorCodes.AQUA}{socket.FormatPrice(price.Lbin.Price)}", "/viewauction " + lbinAuction!.Uuid, "click to open lbin on ah"))
+            .If(() => hasSales, d => d
+                .Msg($"To sell quickly list at {McColorCodes.AQUA}{formattedInstasell}", $"copy:{formattedInstasell}", "click to copy")
+                .MsgLine($"{McColorCodes.GRAY}[put into chat]", $"suggest:{formattedInstasell}", "click to put \nsuggestion into chat"))
+            .Button(filterLink.Label, filterLink.Url, filterLink.Hover));
+    }
+
+    /// <summary>
+    /// The price is the one essential part of the reply. Returns null (after telling the user) when none is available.
+    /// A failed sniper request yields a default estimate without lowest bin, which is not a usable price either.
+    /// </summary>
+    private static async Task<Sniper.Client.Model.PriceEstimate?> TryGetPrice(MinecraftSocket socket, Task<List<Sniper.Client.Model.PriceEstimate>> valuesTask)
+    {
         try
         {
-            price = (await valuesTask.WaitAsync(TimeSpan.FromSeconds(8))).First();
+            // Timeout after 8 seconds — price lookups should be near-instant.
+            // Longer waits block the WebSocket connection and freeze the user's mod UI.
+            var price = (await valuesTask.WaitAsync(TimeSpan.FromSeconds(8))).FirstOrDefault();
+            if (price?.Lbin == null)
+                return ReportNoPrice(socket, "Could not load the price right now, please try again");
+            if (price.Median <= 0 && price.Lbin.Price <= 0)
+                return ReportNoPrice(socket, "No price data available for this item right now");
+            return price;
         }
         catch (TimeoutException)
         {
             socket.Dialog(db => db.MsgLine($"{McColorCodes.RED}Price lookup timed out, please try again, or create a report"));
-            return;
-        }
-        var instaSell = SniperClient.InstaSellPrice(price);
-        var lbinAuction = await TryGetAuction(socket, price.Lbin.AuctionId);
-        // The lowball offer relies on locating the item in the player's inventory.
-        // If that lookup fails (e.g. the player state database is unavailable) we still
-        // want to show the rest of the item info, so the offer is just disabled.
-        int index = -1;
-        bool inventoryAvailable = true;
-        try
-        {
-            index = await GetItemIndex(auction, inventoryTask);
+            return null;
         }
         catch (Exception e)
         {
-            inventoryAvailable = false;
-            socket.Error(e, "Failed to load inventory for lowball offer");
+            socket.Error(e, "Failed to load price for hotkey item");
+            socket.Dialog(db => db.MsgLine($"{McColorCodes.RED}Could not load the price right now, please try again"));
+            return null;
         }
-        var filterLink = await filterLinkTask;
+    }
 
-        var isInInventory = index != -1;
-        var formattedInstasell = socket.FormatPrice(instaSell.Item1);
-        socket.Dialog(db => db.MsgLine($"The value of this item is {McColorCodes.AQUA}{socket.FormatPrice(price.Median)}", null,
-                $"Took into account these modifiers:\n{price.MedianKey}")
-            .If(() => isInInventory, db => db.CoflCommandButton<LowballCommand>($"{McColorCodes.GREEN}Offer this item to a lowballer", $"offer {index}", "Click to offer this item to lowballers").LineBreak())
-            .If(() => !inventoryAvailable, db => db.MsgLine($"{McColorCodes.GRAY}{McColorCodes.STRIKE}Offer this item to a lowballer{McColorCodes.RESET}{McColorCodes.GRAY} (temporarily unavailable)", null,
-                "Could not load your inventory right now,\nso lowball offers are unavailable for this item.\nPlease try again later.").LineBreak())
-            .If(() => price.Lbin.AuctionId != 0 && lbinAuction != null, db => db
-            .MsgLine($"Lowest bin sits at {McColorCodes.AQUA}{socket.FormatPrice(price.Lbin.Price)}", "/viewauction " + lbinAuction!.Uuid, "click to open lbin on ah"))
-            .Msg($"To sell quickly list at {McColorCodes.AQUA}{formattedInstasell}", $"copy:{formattedInstasell}", "click to copy")
-            .MsgLine($"{McColorCodes.GRAY}[put into chat]", $"suggest:{formattedInstasell}", "click to put \nsuggestion into chat")
-            .Button($"Open filter on website", filterLink, "Click to view on SkyCofl Website"));
+    private static Sniper.Client.Model.PriceEstimate? ReportNoPrice(MinecraftSocket socket, string message)
+    {
+        socket.Dialog(db => db.MsgLine($"{McColorCodes.RED}{message}"));
+        return null;
+    }
+
+    internal static async Task<(int index, bool available)> TryGetItemIndex(MinecraftSocket socket, SaveAuction auction, Task<List<PlayerState.Client.Model.Item>> inventoryTask, TimeSpan? timeout = null)
+    {
+        try
+        {
+            return (await GetItemIndex(auction, inventoryTask).WaitAsync(timeout ?? OptionalLookupTimeout), true);
+        }
+        catch (Exception e)
+        {
+            socket.Error(e, "Failed to load inventory for lowball offer");
+            return (-1, false);
+        }
+    }
+
+    /// <summary>
+    /// The filter link only feeds the website button. When it can't be built the button points at the plain item page,
+    /// which is still useful and needs no lookup, instead of vanishing or promising filters that are not there.
+    /// </summary>
+    private static async Task<(string Label, string Url, string Hover)> TryGetFilterLink(MinecraftSocket socket, SaveAuction auction, Task<string> filterLinkTask, TimeSpan? timeout = null)
+    {
+        try
+        {
+            return ("Open filter on website", await filterLinkTask.WaitAsync(timeout ?? OptionalLookupTimeout), "Click to view on SkyCofl Website");
+        }
+        catch (Exception e)
+        {
+            socket.Error(e, "Failed to build filter link for hotkey item");
+            return ("Open item on website", "https://sky.coflnet.com/item/" + auction.Tag, "Filters are temporarily unavailable,\nopens the plain item page");
+        }
     }
 
     public static async Task<bool> IsOnBazaar(IMinecraftSocket socket, string tag)
     {
-        return await socket.GetService<Items.Client.Api.IItemsApi>().ItemItemTagGetAsync(tag) is var item && item.Flags!.Value.HasFlag(Items.Client.Model.ItemFlags.BAZAAR);
+        var item = await socket.GetService<Items.Client.Api.IItemsApi>().ItemItemTagGetAsync(tag);
+        return item?.Flags?.HasFlag(Items.Client.Model.ItemFlags.BAZAAR) == true;
+    }
+
+    /// <summary>
+    /// Without the item metadata fall back to the auction house search instead of dropping the hotkey.
+    /// </summary>
+    private static async Task<bool> TryIsOnBazaar(MinecraftSocket socket, string tag)
+    {
+        try
+        {
+            return await IsOnBazaar(socket, tag);
+        }
+        catch (Exception e)
+        {
+            socket.Error(e, "Failed to check if hotkey item is on bazaar");
+            return false;
+        }
     }
 
     private static async Task<List<PlayerState.Client.Model.Item>> LoadLastChest(MinecraftSocket socket)
@@ -145,17 +225,14 @@ public class HotkeyCommand : McCommand
     }
 
     /// <summary>
-    /// The lowest bin auction is optional decoration, a failing lookup must not hide the rest of the dialog.
+    /// The lowest bin auction is optional decoration, a failing or hanging lookup must not hide the rest of the dialog.
+    /// No cancellation token is passed in, so a cancellation here is the http client timing out (TaskCanceledException), not the session ending.
     /// </summary>
-    internal static async Task<SaveAuction?> TryGetAuction(MinecraftSocket socket, long uid)
+    internal static async Task<SaveAuction?> TryGetAuction(MinecraftSocket socket, long uid, TimeSpan? timeout = null)
     {
         try
         {
-            return await GetAuction(socket, uid);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
+            return await GetAuction(socket, uid).WaitAsync(timeout ?? OptionalLookupTimeout);
         }
         catch (Exception e)
         {

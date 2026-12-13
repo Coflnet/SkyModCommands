@@ -20,6 +20,16 @@ public class HotkeyCommandTests
     // real item nbt, FillDetails needs valid gzipped nbt
     private const string ItemBytes = "H4sIAAAAAAAAAFVTW27aQBS91EDBJI3Uh5SvatI2atOKihICSb5CgFAkSlIgfXyhsT22R7Fn6HicNBvoFip1A+yDpXQhVe9goqr8cH187j33cWwDlOAe92Az5oK5ivr62JE3OSh0ZCp0zgZL06AMeSbcEMwvB5VL4ShGr6gTsZwF5ffcY2cRDRJ8+8eG+x5P5hG9xaShVKyE6DY8XC5aXRrTgB2T5cJ9865Zg0eITbRiItBhhh7UYAfBjuKadEIq3DW7XtvF/6NXJtj7R/mv4MGagsEeYNgaCM2iiAdsXYZi9l2VPWxqE+NMhAwGA6iYx9ThSUw+mXaPuooGUpCpoi5TiNmI4Zgx0uExxgPhc8E1Ix9Tfr1imIoXnCmXiwBJJuFC3qxebWA8EXyeaYGZvf775w/SZzEZp+IO3l4umm2HR1zfHqMyn0eMTEKpCTw3ywql1AnZJ1QpeZMQqgklmsdsh0xDRuqwiyT2XSt6x/AYjczojdUCW9InOmTwFENvtTtChUdCiTNpSTRVAdPJW+zj2XJxuFxErzHpsCOrck4mMo0ctIRH1q/MCE0Mhr1+b9Rtj7+S0/PPJciPcENmP80xd0MzG6XiZUJO5Q3YsNUz3bW1VtxJNUtsKCicPrHA6vc+oLCFdizF0uM+7hFKCmvM0I8lKEvFAy6mNIAnnXH7bDoY9Wf98aA765wPh73ONLNxZXw5ardHkxk2Y8OGcS0VOmZCo0bRXZ3byKDOfH0p42kLtvj6nLNvq3MiWrCgMDf3y+IK2old4VeS8CTLKSTmolm5gm+skeFFd+WjLK1IeZypFHC2fJpily9q9Ybve0es6jOnVm0cuLR62Gg1q7Vm06l7eLV6a98Cm4prHs3ShBnBezl44ElBNfNmMWJpnMtD2Zw/0TSeo3J88uvLCRKhmH0ZmPQXz6UveuADAAA=";
 
+    /// <summary>Independent bound so a regression fails instead of hanging the run (async NUnit tests ignore [CancelAfter] without a token).</summary>
+    private static readonly System.TimeSpan TestBound = System.TimeSpan.FromSeconds(15);
+
+    private static string ItemTag()
+    {
+        var auction = new SaveAuction();
+        NBT.FillDetails(auction, ItemBytes, true);
+        return auction.Tag;
+    }
+
     [Test]
     public async Task ItemLinkIgnoresCheapAndUnpricedEnchantments()
     {
@@ -109,6 +119,208 @@ public class HotkeyCommandTests
         Assert.That(socket.ErrorExceptions, Has.Member(failure));
     }
 
+    [Test]
+    public async Task ExecuteShowsValueDialogWhenLowestBinLookupTimesOut()
+    {
+        var timeout = new TaskCanceledException("HttpClient.Timeout elapsed");
+        var socket = CreateExecuteSocket(timeout);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        Assert.That(socket.DialogText, Does.Contain("The value of this item is"));
+        Assert.That(socket.ErrorExceptions, Has.Member(timeout));
+    }
+
+    [Test]
+    public async Task ExecuteShowsNoDataMessageWhenPriceIsZero()
+    {
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        socket.Sniper.Setup(s => s.GetPrices(It.IsAny<IEnumerable<SaveAuction>>()))
+            .ReturnsAsync(new List<Sniper.Client.Model.PriceEstimate>() { new() { Lbin = new() } });
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        Assert.That(socket.DialogText, Does.Contain("No price data available for this item right now"));
+        Assert.That(socket.DialogText, Does.Not.Contain("The value of this item is"));
+    }
+
+    [Test]
+    public async Task ExecuteShowsValueDialogWhenFilterLinkHangs()
+    {
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        var hanging = new TaskCompletionSource<Dictionary<string, string>>().Task;
+        socket.Prices.Setup(p => p.ApiItemFiltersPostAsync(It.IsAny<ItemRepresent>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(hanging);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes)).WaitAsync(TestBound);
+
+        Assert.That(socket.DialogText, Does.Contain("The value of this item is"));
+        Assert.That(socket.DialogText, Does.Contain("Open item on website"));
+        VerifyFilterRequested(socket);
+        Assert.That(socket.ErrorExceptions.OfType<System.TimeoutException>(), Is.Not.Empty);
+    }
+
+    [Test]
+    public async Task ExecuteShowsValueDialogWhenFilterLinkTimesOutWithCancellation()
+    {
+        var timeout = new TaskCanceledException("HttpClient.Timeout elapsed");
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        socket.Prices.Setup(p => p.ApiItemFiltersPostAsync(It.IsAny<ItemRepresent>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(timeout);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        Assert.That(socket.DialogText, Does.Contain("Open item on website"));
+        VerifyFilterRequested(socket);
+        Assert.That(socket.ErrorExceptions, Has.Member(timeout));
+    }
+
+    [Test]
+    public async Task ExecuteKeepsLowestBinButSkipsMedianLinesWithoutSales()
+    {
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("unused"));
+        socket.Auctions.Setup(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Coflnet.Sky.Api.Client.Client.ApiResponse<Coflnet.Sky.Api.Client.Model.ColorSaveAuction>(System.Net.HttpStatusCode.OK, null, "{\"uuid\":\"abc123\"}"));
+        socket.Sniper.Setup(s => s.GetPrices(It.IsAny<IEnumerable<SaveAuction>>()))
+            .ReturnsAsync(new List<Sniper.Client.Model.PriceEstimate>() { new() { Median = 0, Lbin = new() { AuctionId = 1234, Price = 900_000 } } });
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        Assert.That(socket.DialogText, Does.Contain("Lowest bin sits at"));
+        Assert.That(socket.DialogText, Does.Contain("No sales data"));
+        Assert.That(socket.DialogText, Does.Not.Contain("The value of this item is"));
+        Assert.That(socket.DialogText, Does.Not.Contain("To sell quickly"));
+    }
+
+    [Test]
+    public async Task ExecuteBoundsHangingOptionalLookupsConcurrently()
+    {
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("unused"));
+        socket.Auctions.Setup(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<Coflnet.Sky.Api.Client.Client.ApiResponse<Coflnet.Sky.Api.Client.Model.ColorSaveAuction>>().Task);
+        socket.Prices.Setup(p => p.ApiItemFiltersPostAsync(It.IsAny<ItemRepresent>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<Dictionary<string, string>>().Task);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes)).WaitAsync(TestBound);
+
+        Assert.That(watch.Elapsed, Is.LessThan(System.TimeSpan.FromSeconds(8)));
+        Assert.That(socket.DialogText, Does.Contain("The value of this item is"));
+    }
+
+    private static void VerifyFilterRequested(LinkSocket socket)
+        => socket.Prices.Verify(p => p.ApiItemFiltersPostAsync(It.IsAny<ItemRepresent>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
+
+    [Test]
+    public async Task ExecuteDisablesLowballOfferWhenInventoryLookupTimesOut()
+    {
+        var socket = new LinkSocket();
+        var hanging = new TaskCompletionSource<List<PlayerState.Client.Model.Item>>().Task;
+        var auction = new SaveAuction() { FlatenedNBT = new Dictionary<string, string>() };
+
+        var (index, available) = await HotkeyCommand.TryGetItemIndex(socket, auction, hanging, System.TimeSpan.FromMilliseconds(50)).WaitAsync(TestBound);
+
+        Assert.That(index, Is.EqualTo(-1));
+        Assert.That(available, Is.False);
+        Assert.That(socket.ErrorExceptions.Single(), Is.InstanceOf<System.TimeoutException>());
+    }
+
+    [Test]
+    public async Task ExecuteShowsMessageWhenPriceLookupIsCancelled()
+    {
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        socket.Sniper.Setup(s => s.GetPrices(It.IsAny<IEnumerable<SaveAuction>>()))
+            .ThrowsAsync(new TaskCanceledException("HttpClient.Timeout elapsed"));
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        Assert.That(socket.DialogText, Does.Contain("Could not load the price right now"));
+    }
+
+    [Test]
+    public async Task HangingLowestBinLookupIsBoundedByTimeout()
+    {
+        var socket = new LinkSocket();
+        socket.Auctions.Setup(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<Coflnet.Sky.Api.Client.Client.ApiResponse<Coflnet.Sky.Api.Client.Model.ColorSaveAuction>>().Task);
+
+        var result = await HotkeyCommand.TryGetAuction(socket, 1234, System.TimeSpan.FromMilliseconds(50)).WaitAsync(TestBound);
+
+        Assert.That(result, Is.Null);
+        Assert.That(socket.ErrorExceptions.Single(), Is.InstanceOf<System.TimeoutException>());
+    }
+
+    [Test]
+    public async Task ExecuteShowsValueDialogWhenFilterLinkFails()
+    {
+        var failure = new Coflnet.Sky.Api.Client.Client.ApiException(500, "filters down");
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        socket.Prices.Setup(p => p.ApiItemFiltersPostAsync(It.IsAny<ItemRepresent>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        Assert.That(socket.DialogText, Does.Contain("The value of this item is"));
+        Assert.That(socket.DialogText, Does.Contain("Open item on website"));
+        Assert.That(socket.DialogParts.Any(p => p.onClick == "https://sky.coflnet.com/item/" + ItemTag()));
+        Assert.That(socket.ErrorExceptions, Has.Member(failure));
+    }
+
+    [Test]
+    public async Task ExecuteShowsMessageWhenPriceLookupReturnsDefaultEstimate()
+    {
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        socket.Sniper.Setup(s => s.GetPrices(It.IsAny<IEnumerable<SaveAuction>>()))
+            .ReturnsAsync(new List<Sniper.Client.Model.PriceEstimate>() { new() });
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        Assert.That(socket.DialogText, Does.Contain("Could not load the price right now"));
+        Assert.That(socket.DialogText, Does.Not.Contain("The value of this item is"));
+    }
+
+    [Test]
+    public async Task ExecuteShowsMessageWhenPriceLookupThrows()
+    {
+        var failure = new System.InvalidOperationException("sniper broke");
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        socket.Sniper.Setup(s => s.GetPrices(It.IsAny<IEnumerable<SaveAuction>>())).ThrowsAsync(failure);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        Assert.That(socket.DialogText, Does.Contain("Could not load the price right now"));
+        Assert.That(socket.ErrorExceptions, Has.Member(failure));
+    }
+
+    [Test]
+    public async Task OpenItemMarketFallsBackToAuctionSearchWhenItemLookupFails()
+    {
+        var failure = new System.InvalidOperationException("items down");
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        socket.Items.Setup(i => i.ItemItemTagGetAsync(It.IsAny<string>(), It.IsAny<bool?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("openitemmarket|" + ItemBytes));
+
+        Assert.That(socket.Executed, Has.Count.EqualTo(1));
+        Assert.That(socket.Executed[0], Does.StartWith("/ahs "));
+        Assert.That(socket.ErrorExceptions, Has.Member(failure));
+    }
+
+    [Test]
+    public async Task OpenItemMarketFallsBackToAuctionSearchWhenItemHasNoFlags()
+    {
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
+        socket.Items.Setup(i => i.ItemItemTagGetAsync(It.IsAny<string>(), It.IsAny<bool?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Items.Client.Model.Item());
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("openitemmarket|" + ItemBytes));
+
+        Assert.That(socket.Executed, Has.Count.EqualTo(1));
+        Assert.That(socket.Executed[0], Does.StartWith("/ahs "));
+        Assert.That(socket.ErrorExceptions, Is.Empty);
+    }
+
     private static LinkSocket CreateExecuteSocket(System.Exception lowestBinFailure)
     {
         var socket = new LinkSocket();
@@ -142,10 +354,13 @@ public class HotkeyCommandTests
         public Mock<IPricesApi> Prices = new();
         public Mock<IAuctionsApi> Auctions = new();
         public Mock<ISniperClient> Sniper = new();
+        public Mock<Items.Client.Api.IItemsApi> Items = new();
+        public List<string> Executed = new();
+        public override void ExecuteCommand(string command) => Executed.Add(command);
         public void SetLifecycle(ModSessionLifesycle lifecycle) => sessionLifesycle = lifecycle;
         public List<System.Exception> ErrorExceptions = new();
-        public List<string> DialogParts = new();
-        public string DialogText => string.Join("", DialogParts);
+        public List<ChatPart> DialogParts = new();
+        public string DialogText => string.Join("", DialogParts.Select(p => p.text));
 
         public override string Error(System.Exception exception, string message = null, string additionalLog = null)
         {
@@ -154,7 +369,7 @@ public class HotkeyCommandTests
         }
 
         public override void Dialog(System.Func<SocketDialogBuilder, DialogBuilder> creation)
-            => DialogParts.AddRange(creation(new SocketDialogBuilder(this)).Build().Select(p => p.text));
+            => DialogParts.AddRange(creation(new SocketDialogBuilder(this)).Build());
 
         public override T GetService<T>()
         {
@@ -164,6 +379,8 @@ public class HotkeyCommandTests
                 return (T)Prices.Object;
             if (typeof(T) == typeof(ISniperClient))
                 return (T)Sniper.Object;
+            if (typeof(T) == typeof(Items.Client.Api.IItemsApi))
+                return (T)Items.Object;
             if (typeof(T) == typeof(IAuctionsApi))
                 return (T)Auctions.Object;
             return Mock.Of<T>();
