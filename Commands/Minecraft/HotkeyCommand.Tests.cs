@@ -10,6 +10,8 @@ using System.Linq;
 using Coflnet.Sky.Commands.Shared;
 using Newtonsoft.Json;
 using Coflnet.Sky.ModCommands.Dialogs;
+using Coflnet.Sky.ModCommands.Services;
+using Coflnet.Sky.PlayerState.Client.Api;
 using Moq;
 using NUnit.Framework;
 
@@ -156,7 +158,8 @@ public class HotkeyCommandTests
 
         Assert.That(socket.DialogText, Does.Contain("The value of this item is"));
         Assert.That(socket.DialogText, Does.Contain("Open item on website"));
-        VerifyFilterRequested(socket);
+        socket.Prices.Verify(p => p.ApiItemFiltersPostAsync(It.IsAny<ItemRepresent>(), It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
         Assert.That(socket.ErrorExceptions.OfType<System.TimeoutException>(), Is.Not.Empty);
     }
 
@@ -175,27 +178,47 @@ public class HotkeyCommandTests
         Assert.That(socket.ErrorExceptions, Has.Member(timeout));
     }
 
-    [Test]
-    public async Task ExecuteKeepsLowestBinButSkipsMedianLinesWithoutSales()
+    [TestCase("024ffd9efeb045ca8476066b2ddea273", "/viewauction 024ffd9efeb045ca8476066b2ddea273")]
+    [TestCase("abc123", null)]
+    public async Task ExecuteKeepsLowestBinButSkipsMedianLinesWithoutSales(string uuid, string command)
     {
         var socket = CreateExecuteSocket(new System.InvalidOperationException("unused"));
         socket.Auctions.Setup(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Coflnet.Sky.Api.Client.Client.ApiResponse<Coflnet.Sky.Api.Client.Model.ColorSaveAuction>(System.Net.HttpStatusCode.OK, null, "{\"uuid\":\"abc123\"}"));
+            .ReturnsAsync(new Coflnet.Sky.Api.Client.Client.ApiResponse<Coflnet.Sky.Api.Client.Model.ColorSaveAuction>(System.Net.HttpStatusCode.OK, null, JsonConvert.SerializeObject(new { uuid })));
         socket.Sniper.Setup(s => s.GetPrices(It.IsAny<IEnumerable<SaveAuction>>()))
             .ReturnsAsync(new List<Sniper.Client.Model.PriceEstimate>() { new() { Median = 0, Lbin = new() { AuctionId = 1234, Price = 900_000 } } });
 
         await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
 
-        Assert.That(socket.DialogText, Does.Contain("Lowest bin sits at"));
+        Assert.That(socket.DialogParts.Single(p => p.text.Contains("Lowest bin sits at")).onClick, Is.EqualTo(command));
         Assert.That(socket.DialogText, Does.Contain("No sales data"));
         Assert.That(socket.DialogText, Does.Not.Contain("The value of this item is"));
         Assert.That(socket.DialogText, Does.Not.Contain("To sell quickly"));
     }
 
     [Test]
+    public async Task ExecuteShowsKnownLowestBinWhenAuctionIsMissing()
+    {
+        var socket = CreateExecuteSocket(new Api.Client.Client.ApiException(404, "auction not found"));
+        socket.Sniper.Setup(s => s.GetPrices(It.IsAny<IEnumerable<SaveAuction>>()))
+            .ReturnsAsync([new() { Median = 0, Lbin = new() { AuctionId = 1234, Price = 900_000 } }]);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes));
+
+        var bin = socket.DialogParts.SingleOrDefault(p => p.text.Contains("Lowest bin sits at"));
+        Assert.That(bin, Is.Not.Null);
+        Assert.That(bin.text, Does.Contain(socket.FormatPrice(900_000)));
+        Assert.That(bin.onClick, Is.Null);
+        Assert.That(bin.hover, Is.Null);
+    }
+
+    [Test]
     public async Task ExecuteBoundsHangingOptionalLookupsConcurrently()
     {
         var socket = CreateExecuteSocket(new System.InvalidOperationException("unused"));
+        socket.SessionInfo.McUuid = "024ffd9efeb045ca8476066b2ddea273";
+        socket.Connect.Setup(c => c.ConnectMinecraftMcUuidGetAsync(socket.SessionInfo.McUuid, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<McConnect.Model.User>().Task);
         socket.Auctions.Setup(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .Returns(new TaskCompletionSource<Coflnet.Sky.Api.Client.Client.ApiResponse<Coflnet.Sky.Api.Client.Model.ColorSaveAuction>>().Task);
         socket.Prices.Setup(p => p.ApiItemFiltersPostAsync(It.IsAny<ItemRepresent>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
@@ -206,6 +229,10 @@ public class HotkeyCommandTests
 
         Assert.That(watch.Elapsed, Is.LessThan(System.TimeSpan.FromSeconds(8)));
         Assert.That(socket.DialogText, Does.Contain("The value of this item is"));
+        socket.Connect.Verify(c => c.ConnectMinecraftMcUuidGetAsync(socket.SessionInfo.McUuid, It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
+        socket.PlayerState.VerifyNoOtherCalls();
+        socket.Bazaar.Verify(b => b.GetAllPricesAsync(It.IsAny<int>(), It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
     }
 
     private static void VerifyFilterRequested(LinkSocket socket)
@@ -214,15 +241,22 @@ public class HotkeyCommandTests
     [Test]
     public async Task ExecuteDisablesLowballOfferWhenInventoryLookupTimesOut()
     {
-        var socket = new LinkSocket();
-        var hanging = new TaskCompletionSource<List<PlayerState.Client.Model.Item>>().Task;
-        var auction = new SaveAuction() { FlatenedNBT = new Dictionary<string, string>() };
+        var socket = CreateExecuteSocket(new Api.Client.Client.ApiException(404, "auction not found"));
+        socket.SessionInfo.McName = "TestPlayer";
+        socket.SessionInfo.McUuid = "024ffd9efeb045ca8476066b2ddea273";
+        socket.SessionInfo.VerifiedMc = true;
+        socket.PlayerState.Setup(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<List<PlayerState.Client.Model.Item>>().Task);
 
-        var (index, available) = await HotkeyCommand.TryGetItemIndex(socket, auction, hanging, System.TimeSpan.FromMilliseconds(50)).WaitAsync(TestBound);
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes))
+            .WaitAsync(System.TimeSpan.FromSeconds(8));
 
-        Assert.That(index, Is.EqualTo(-1));
-        Assert.That(available, Is.False);
-        Assert.That(socket.ErrorExceptions.Single(), Is.InstanceOf<System.TimeoutException>());
+        Assert.That(socket.DialogText, Does.Contain("The value of this item is"));
+        var offer = socket.DialogParts.Single(p => p.text.Contains("Offer this item to a lowballer"));
+        Assert.That(offer.text, Does.Contain("temporarily unavailable"));
+        Assert.That(offer.onClick, Is.Null);
+        socket.PlayerState.Verify(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
     }
 
     [Test]
@@ -248,6 +282,8 @@ public class HotkeyCommandTests
 
         Assert.That(result, Is.Null);
         Assert.That(socket.ErrorExceptions.Single(), Is.InstanceOf<System.TimeoutException>());
+        socket.Auctions.Verify(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
     }
 
     [Test]
@@ -290,6 +326,21 @@ public class HotkeyCommandTests
 
         Assert.That(socket.DialogText, Does.Contain("Could not load the price right now"));
         Assert.That(socket.ErrorExceptions, Has.Member(failure));
+    }
+
+    [Test]
+    public async Task OpenItemMarketFallsBackToAuctionSearchWhenItemLookupHangs()
+    {
+        var socket = CreateExecuteSocket(new System.InvalidOperationException("unused"));
+        socket.Items.Setup(i => i.ItemItemTagGetAsync(It.IsAny<string>(), It.IsAny<bool?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<Items.Client.Model.Item>().Task);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("openitemmarket|" + ItemBytes))
+            .WaitAsync(System.TimeSpan.FromSeconds(8));
+
+        Assert.That(socket.Executed.Single(), Does.StartWith("/ahs "));
+        socket.Items.Verify(i => i.ItemItemTagGetAsync(It.IsAny<string>(), It.IsAny<bool?>(), It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
     }
 
     [Test]
@@ -355,6 +406,8 @@ public class HotkeyCommandTests
         public Mock<IAuctionsApi> Auctions = new();
         public Mock<ISniperClient> Sniper = new();
         public Mock<Items.Client.Api.IItemsApi> Items = new();
+        public Mock<IPlayerStateApi> PlayerState = new();
+        public Mock<McConnect.Api.IConnectApi> Connect = new();
         public List<string> Executed = new();
         public override void ExecuteCommand(string command) => Executed.Add(command);
         public void SetLifecycle(ModSessionLifesycle lifecycle) => sessionLifesycle = lifecycle;
@@ -373,6 +426,10 @@ public class HotkeyCommandTests
 
         public override T GetService<T>()
         {
+            if (typeof(T) == typeof(PlayerDataAccess))
+                return (T)(object)new PlayerDataAccess(Connect.Object);
+            if (typeof(T) == typeof(IPlayerStateApi))
+                return (T)PlayerState.Object;
             if (typeof(T) == typeof(IBazaarApi))
                 return (T)Bazaar.Object;
             if (typeof(T) == typeof(IPricesApi))
