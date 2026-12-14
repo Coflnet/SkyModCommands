@@ -51,7 +51,7 @@ public class HotkeyCommand : McCommand
         }
         if (parts[0] == "craftbreakdown")
         {
-            int itemIndex = await WithTimeout(token => GetItemIndex(socket, auction, token));
+            var (itemIndex, _) = await TryGetItemIndex(socket, auction);
             socket.ExecuteCommand("/cofl craftbreakdown " + itemIndex);
             return;
         }
@@ -168,7 +168,7 @@ public class HotkeyCommand : McCommand
         }
         catch (Exception e)
         {
-            socket.Error(e, "Failed to load inventory for lowball offer");
+            socket.Error(e, "Failed to load inventory for hotkey item");
             return (-1, false);
         }
     }

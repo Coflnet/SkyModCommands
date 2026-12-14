@@ -325,6 +325,16 @@ public class FlipStreamTests
         TimerRefresh.DelayUntil(due, now, firedAt).Should().Be(TimeSpan.FromMilliseconds(700));
     }
 
+    [Test]
+    public void DelayUntilFiresImmediatelyWhenLookupFinishesJustLate()
+    {
+        var firedAt = new DateTime(2026, 12, 14, 12, 0, 10, DateTimeKind.Utc);
+        var due = firedAt.AddMilliseconds(59_200);
+        var now = firedAt.AddMilliseconds(59_300);
+
+        TimerRefresh.DelayUntil(due, now, firedAt).Should().Be(TimeSpan.FromMilliseconds(1));
+    }
+
     [TestCase(0)]
     [TestCase(2)]
     [TestCase(999)]
@@ -420,6 +430,33 @@ public class FlipStreamTests
         await refresh;
 
         Assert.That(delay, Is.GreaterThan(TimeSpan.FromSeconds(55)));
+    }
+
+    [Test]
+    public async Task RefreshTimerBroadcastsOnceWhenFallbackStartsDuringChange()
+    {
+        var refresh = new TimerRefresh();
+        var broadcasts = 0;
+        using var fallbackStarted = new ManualResetEventSlim();
+        using var completed = new CountdownEvent(2);
+        using var timer = new Timer(_ =>
+        {
+            var firedAt = DateTime.UtcNow;
+            fallbackStarted.Set();
+            refresh.OnTimer(firedAt, () => Interlocked.Increment(ref broadcasts), () => Task.CompletedTask);
+            completed.Signal();
+        });
+
+        await refresh.RefreshTimer(() => Task.FromResult(DateTime.UtcNow.AddMilliseconds(120)), () => { }, delay =>
+        {
+            // Start the fallback after the delay was computed but before the timer is rearmed.
+            timer.Change(0, Timeout.Infinite);
+            Assert.That(fallbackStarted.Wait(TimeSpan.FromSeconds(5)), Is.True);
+            timer.Change(delay, Timeout.InfiniteTimeSpan);
+        });
+
+        Assert.That(completed.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        Assert.That(broadcasts, Is.EqualTo(1));
     }
 
     [Test]

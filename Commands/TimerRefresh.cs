@@ -7,12 +7,21 @@ namespace Coflnet.Sky.Commands.MC;
 
 internal sealed class TimerRefresh
 {
-    private long lastFiredTicks;
+    private static readonly TimeSpan DuplicateWindow = TimeSpan.FromSeconds(5);
+    private readonly Lock timerLock = new();
+    private DateTime lastFired;
     private int inFlight;
 
     internal void OnTimer(DateTime firedAt, Action? handlers, Func<Task> updateTimer)
     {
-        Interlocked.Exchange(ref lastFiredTicks, firedAt.Ticks);
+        lock (timerLock)
+        {
+            // Timer.Change cannot cancel a fallback callback that is already queued.
+            if (firedAt - lastFired <= DuplicateWindow)
+                return;
+            lastFired = firedAt;
+        }
+
         if (firedAt.Minute % 2 == 0)
             _ = updateTimer();
 
@@ -42,8 +51,8 @@ internal sealed class TimerRefresh
             lookup = getNext();
             var next = await lookup.WaitAsync(timeout ?? TimeSpan.FromMinutes(1));
             onNext?.Invoke(next);
-            var lastFired = new DateTime(Interlocked.Read(ref lastFiredTicks), DateTimeKind.Utc);
-            changeTimer(DelayUntil(next, DateTime.UtcNow, lastFired));
+            lock (timerLock)
+                changeTimer(DelayUntil(next, DateTime.UtcNow, lastFired));
         }
         finally
         {
@@ -61,12 +70,11 @@ internal sealed class TimerRefresh
 
     internal static TimeSpan DelayUntil(DateTime next, DateTime now, DateTime lastFired, TimeSpan? step = null)
     {
-        // Compare with the actual firing, since the lookup can finish just before the next update.
         var period = step ?? TimeSpan.FromMinutes(1);
-        if ((next - lastFired).Duration() <= TimeSpan.FromSeconds(5))
+        if ((next - lastFired).Duration() <= DuplicateWindow)
             next += period;
-        while (next <= now)
-            next += period;
-        return next - now;
+        if (now - next > period)
+            next += period * Math.Ceiling((now - next) / period);
+        return next > now ? next - now : TimeSpan.FromMilliseconds(1);
     }
 }

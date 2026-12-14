@@ -279,6 +279,24 @@ public class HotkeyCommandTests
     }
 
     [Test]
+    public async Task CraftBreakdownFallsBackWhenInventoryLookupTimesOut()
+    {
+        var socket = new LinkSocket();
+        socket.SessionInfo.McName = "TestPlayer";
+        socket.SessionInfo.McUuid = "024ffd9efeb045ca8476066b2ddea273";
+        socket.SessionInfo.VerifiedMc = true;
+        socket.PlayerState.Setup(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<List<PlayerState.Client.Model.Item>>().Task);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("craftbreakdown|" + ItemBytes))
+            .WaitAsync(TimeSpan.FromSeconds(8));
+
+        Assert.That(socket.Executed, Is.EqualTo(new[] { "/cofl craftbreakdown -1" }));
+        socket.PlayerState.Verify(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
+    }
+
+    [Test]
     public async Task ExecuteShowsMessageWhenPriceLookupIsCancelled()
     {
         var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
