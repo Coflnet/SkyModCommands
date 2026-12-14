@@ -50,7 +50,7 @@ public class HotkeyCommand : McCommand
         }
         if (parts[0] == "craftbreakdown")
         {
-            var (itemIndex, available) = await TryGetItemIndex(socket, auction);
+            var (itemIndex, available) = await TryGetItemIndex(socket, auction, optional: false);
             if (available)
                 socket.ExecuteCommand("/cofl craftbreakdown " + itemIndex);
             else
@@ -66,7 +66,7 @@ public class HotkeyCommand : McCommand
 
         var sniperService = socket.GetService<ISniperClient>();
         var valuesTask = sniperService.GetPrices([auction]);
-        var inventoryTask = TryGetItemIndex(socket, auction);
+        var inventoryTask = TryGetItemIndex(socket, auction, optional: true);
         var filterLinkTask = TryGetFilterLink(socket, auction);
 
         var price = await TryGetPrice(socket, valuesTask);
@@ -138,13 +138,14 @@ public class HotkeyCommand : McCommand
         return null;
     }
 
-    private static async Task<(int index, bool available)> TryGetItemIndex(MinecraftSocket socket, SaveAuction auction)
+    private static async Task<(int index, bool available)> TryGetItemIndex(MinecraftSocket socket, SaveAuction auction, bool optional)
     {
         try
         {
             return (await CommandLookup.WithTimeout(token => GetItemIndex(socket, auction, token)), true);
         }
-        catch (Exception e)
+        // Let the command dispatcher show Coflnet errors, including those returned as HTTP 400 by PlayerState.
+        catch (Exception e) when (optional || e is not (CoflnetException or PlayerState.Client.Client.ApiException { ErrorCode: 400 }))
         {
             socket.Error(e, "Failed to load inventory for hotkey item");
             return (-1, false);

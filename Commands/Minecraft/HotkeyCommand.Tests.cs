@@ -284,6 +284,25 @@ public class HotkeyCommandTests
         Assert.That(socket.Executed, Is.EqualTo(new[] { "/cofl craftbreakdown -1" }));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task CraftBreakdownHotkeyPreservesMissingInventoryInstructions(bool fromApi)
+    {
+        const string message = "No inventory found. Make sure you use the CoflMod and opened your inventory.";
+        var body = JsonConvert.SerializeObject(new { slug = "no_inventory", message });
+        Exception failure = fromApi
+            ? new PlayerState.Client.Client.ApiException(400, "Error calling PlayerStatePlayerIdLastChestGet: " + body, body)
+            : new CoflnetException("no_inventory", message);
+        var socket = CreateCraftBreakdownSocket();
+        socket.PlayerState.Setup(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+
+        await socket.InvokeCommand(Response.Create("hotkey", "craftbreakdown|" + ItemBytes), new HotkeyCommand());
+
+        Assert.That(socket.DialogText, Does.EndWith(message));
+        Assert.That(socket.Executed, Is.Empty);
+    }
+
     [Test]
     public async Task CraftBreakdownHotkeyReportsTimeoutWithoutRetryingInventory()
     {
@@ -525,6 +544,7 @@ public class HotkeyCommandTests
 
     private sealed class LinkSocket : MinecraftSocket
     {
+        public override bool IsClosed => false;
         public Mock<IBazaarApi> Bazaar = new();
         public Mock<IPricesApi> Prices = new();
         public Mock<IAuctionsApi> Auctions = new();
@@ -547,6 +567,9 @@ public class HotkeyCommandTests
 
         public override void Dialog(System.Func<SocketDialogBuilder, DialogBuilder> creation)
             => DialogParts.AddRange(creation(new SocketDialogBuilder(this)).Build());
+
+        public override void SendMessage(string text, string clickAction = null, string hoverText = null)
+            => DialogParts.Add(new ChatPart(text, clickAction, hoverText));
 
         public override T GetService<T>()
         {
