@@ -5,11 +5,13 @@ using System.Threading.Tasks;
 
 namespace Coflnet.Sky.Commands.MC;
 
-internal sealed class TimerRefresh
+internal sealed class TimerRefresh(TimeProvider? timeProvider = null)
 {
     private static readonly TimeSpan DuplicateWindow = TimeSpan.FromSeconds(5);
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly Lock timerLock = new();
     private DateTime lastFired;
+    private long? lastTimestamp;
     private int inFlight;
 
     internal DateTime NextFlipTime { get; set; } = DateTime.UtcNow.AddSeconds(70);
@@ -19,9 +21,10 @@ internal sealed class TimerRefresh
         lock (timerLock)
         {
             // Timer.Change cannot cancel a fallback callback that is already queued.
-            var elapsed = firedAt - lastFired;
-            if (elapsed >= TimeSpan.Zero && elapsed <= DuplicateWindow)
+            var timestamp = clock.GetTimestamp();
+            if (lastTimestamp is long previous && clock.GetElapsedTime(previous, timestamp) <= DuplicateWindow)
                 return;
+            lastTimestamp = timestamp;
             lastFired = firedAt;
             NextFlipTime = firedAt.AddSeconds(70);
         }
@@ -56,7 +59,7 @@ internal sealed class TimerRefresh
             var next = await lookup.WaitAsync(timeout ?? TimeSpan.FromMinutes(1));
             onNext?.Invoke(next);
             lock (timerLock)
-                changeTimer(DelayUntil(next, DateTime.UtcNow, lastFired));
+                changeTimer(DelayUntil(next, clock.GetUtcNow().UtcDateTime, lastFired));
         }
         finally
         {
@@ -75,7 +78,11 @@ internal sealed class TimerRefresh
     internal static TimeSpan DelayUntil(DateTime next, DateTime now, DateTime lastFired)
     {
         var period = TimeSpan.FromMinutes(1);
-        while (next - lastFired <= DuplicateWindow)
+        // A clock rollback can leave either the lookup or the last firing on the old timeline.
+        var delay = next - now;
+        if (delay > period)
+            next -= period * (Math.Ceiling(delay / period) - 1);
+        while (lastFired <= now && next - lastFired <= DuplicateWindow)
             next += period;
         if (now - next > period)
             next += period * Math.Ceiling((now - next) / period);

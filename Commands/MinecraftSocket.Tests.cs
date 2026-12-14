@@ -374,7 +374,9 @@ public class FlipStreamTests
     [Test]
     public void TimerBroadcastsAgainAfterClockMovesBackwards()
     {
-        var timer = new TimerRefresh();
+        var clock = new Mock<System.TimeProvider> { CallBase = true };
+        clock.SetupSequence(c => c.GetTimestamp()).Returns(0).Returns(Stopwatch.Frequency * 60);
+        var timer = new TimerRefresh(clock.Object);
         var firedAt = new DateTime(2026, 12, 14, 12, 0, 10, DateTimeKind.Utc);
         var broadcasts = 0;
         timer.OnTimer(firedAt, () => broadcasts++, () => Task.CompletedTask);
@@ -469,18 +471,50 @@ public class FlipStreamTests
         Assert.That(delay, Is.GreaterThan(TimeSpan.FromSeconds(55)));
     }
 
-    [Test]
-    public async Task RefreshTimerBroadcastsOnceWhenFallbackStartsDuringChange()
+    [TestCase(9)]
+    [TestCase(7209)]
+    public async Task RefreshTimerRealignsAfterClockMovesBackwards(int dueInSeconds)
+    {
+        var refresh = new TimerRefresh();
+        var pending = new TaskCompletionSource<DateTime>();
+        var period = TimeSpan.FromMinutes(1);
+        using var timer = new Timer(_ => { }, null, period, period);
+        TimeSpan delay = default;
+        refresh.OnTimer(DateTime.UtcNow.AddHours(2).AddSeconds(-1), null, () => Task.CompletedTask);
+        var lookup = refresh.RefreshTimer(() => pending.Task, () => { }, d =>
+        {
+            delay = d;
+            timer.Change(d, period);
+        });
+
+        // The lookup can return a warning from either side of the two-hour clock step.
+        var now = DateTime.UtcNow;
+        pending.SetResult(now.AddSeconds(dueInSeconds));
+        await lookup;
+
+        Assert.That(delay, Is.InRange(now.AddSeconds(9) - DateTime.UtcNow, TimeSpan.FromSeconds(9)));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task RefreshTimerBroadcastsOnceWhenFallbackStartsDuringChange(bool alignedFirst)
     {
         var refresh = new TimerRefresh();
         var broadcasts = 0;
         using var fallbackStarted = new ManualResetEventSlim();
+        using var alignedFinished = new ManualResetEventSlim(!alignedFirst);
         using var completed = new CountdownEvent(2);
         using var timer = new Timer(_ =>
         {
             var firedAt = DateTime.UtcNow;
-            fallbackStarted.Set();
+            if (!fallbackStarted.IsSet)
+            {
+                fallbackStarted.Set();
+                if (!alignedFinished.Wait(TimeSpan.FromSeconds(5)))
+                    return;
+            }
             refresh.OnTimer(firedAt, () => Interlocked.Increment(ref broadcasts), () => Task.CompletedTask);
+            alignedFinished.Set();
             completed.Signal();
         });
 
