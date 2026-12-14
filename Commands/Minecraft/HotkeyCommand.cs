@@ -51,7 +51,7 @@ public class HotkeyCommand : McCommand
         }
         if (parts[0] == "craftbreakdown")
         {
-            int itemIndex = await GetItemIndex(socket, auction, CancellationToken.None);
+            int itemIndex = await WithTimeout(token => GetItemIndex(socket, auction, token));
             socket.ExecuteCommand("/cofl craftbreakdown " + itemIndex);
             return;
         }
@@ -118,6 +118,7 @@ public class HotkeyCommand : McCommand
         }
         catch (TimeoutException)
         {
+            ObserveLateFault(valuesTask);
             socket.Dialog(db => db.MsgLine($"{McColorCodes.RED}Price lookup timed out, please try again, or create a report"));
             return null;
         }
@@ -138,15 +139,25 @@ public class HotkeyCommand : McCommand
     private static async Task<T> WithTimeout<T>(Func<CancellationToken, Task<T>> lookup, TimeSpan? timeout = null)
     {
         using var deadline = new CancellationTokenSource(timeout ?? OptionalLookupTimeout);
+        Task<T>? task = null;
         try
         {
             // Stop waiting even if the client ignores cancellation.
-            return await lookup(deadline.Token).WaitAsync(deadline.Token);
+            task = lookup(deadline.Token);
+            return await task.WaitAsync(deadline.Token);
         }
         catch (OperationCanceledException e) when (deadline.IsCancellationRequested)
         {
+            if (task != null)
+                ObserveLateFault(task);
             throw new TimeoutException("Hotkey lookup timed out", e);
         }
+    }
+
+    private static void ObserveLateFault(Task task)
+    {
+        _ = task.ContinueWith(static faulted => { _ = faulted.Exception; }, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     private static async Task<(int index, bool available)> TryGetItemIndex(MinecraftSocket socket, SaveAuction auction)

@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Api.Client.Api;
@@ -260,6 +262,23 @@ public class HotkeyCommandTests
     }
 
     [Test]
+    public async Task CraftBreakdownPassesDeadlineToInventoryLookup()
+    {
+        var socket = new LinkSocket();
+        socket.SessionInfo.McName = "TestPlayer";
+        socket.SessionInfo.McUuid = "024ffd9efeb045ca8476066b2ddea273";
+        socket.SessionInfo.VerifiedMc = true;
+        socket.PlayerState.Setup(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PlayerState.Client.Model.Item>());
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("craftbreakdown|" + ItemBytes)).WaitAsync(TestBound);
+
+        socket.PlayerState.Verify(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.CanBeCanceled)), Times.Once);
+        Assert.That(socket.Executed, Is.EqualTo(new[] { "/cofl craftbreakdown -1" }));
+    }
+
+    [Test]
     public async Task ExecuteShowsMessageWhenPriceLookupIsCancelled()
     {
         var socket = CreateExecuteSocket(new System.InvalidOperationException("no lbin"));
@@ -272,18 +291,70 @@ public class HotkeyCommandTests
     }
 
     [Test]
-    public async Task HangingLowestBinLookupIsBoundedByTimeout()
+    public Task ObservesPriceFaultAfterTimeout()
+        => AssertLateFaultObserved<List<Sniper.Client.Model.PriceEstimate>>(async pending =>
+        {
+            var socket = CreateExecuteSocket(new InvalidOperationException("unused"));
+            socket.Sniper.Setup(s => s.GetPrices(It.IsAny<IEnumerable<SaveAuction>>())).Returns(pending);
+
+            await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("valuehotkey|" + ItemBytes)).WaitAsync(TestBound);
+
+            Assert.That(socket.DialogText, Does.Contain("Price lookup timed out"));
+        });
+
+    [Test]
+    public Task HangingLowestBinLookupIsBoundedAndObservesLateFault()
+        => AssertLateFaultObserved<Api.Client.Client.ApiResponse<Api.Client.Model.ColorSaveAuction>>(async pending =>
+        {
+            var socket = new LinkSocket();
+            socket.Auctions.Setup(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .Returns(pending);
+
+            var result = await HotkeyCommand.TryGetAuction(socket, 1234, TimeSpan.FromMilliseconds(50)).WaitAsync(TestBound);
+
+            Assert.That(result, Is.Null);
+            Assert.That(socket.ErrorExceptions.Single(), Is.InstanceOf<TimeoutException>());
+            socket.Auctions.Verify(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(),
+                It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
+        });
+
+    private static async Task AssertLateFaultObserved<T>(Func<Task<T>, Task> waitForTimeout)
     {
-        var socket = new LinkSocket();
-        socket.Auctions.Setup(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .Returns(new TaskCompletionSource<Coflnet.Sky.Api.Client.Client.ApiResponse<Coflnet.Sky.Api.Client.Model.ColorSaveAuction>>().Task);
+        var failure = new InvalidOperationException("lookup failed after the hotkey returned");
+        var unobserved = false;
+        void RecordFault(object sender, UnobservedTaskExceptionEventArgs args)
+        {
+            if (!args.Exception.InnerExceptions.Contains(failure))
+                return;
+            Volatile.Write(ref unobserved, true);
+            args.SetObserved();
+        }
 
-        var result = await HotkeyCommand.TryGetAuction(socket, 1234, System.TimeSpan.FromMilliseconds(50)).WaitAsync(TestBound);
+        TaskScheduler.UnobservedTaskException += RecordFault;
+        try
+        {
+            var task = await Task.Run(() => FaultAfterTimeout(waitForTimeout, failure));
+            for (var attempt = 0; attempt < 3 && task.IsAlive; attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            Assert.That(task.IsAlive, Is.False, "the abandoned task must be eligible for collection");
+            Assert.That(Volatile.Read(ref unobserved), Is.False, "the abandoned task's exception must be observed");
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= RecordFault;
+        }
+    }
 
-        Assert.That(result, Is.Null);
-        Assert.That(socket.ErrorExceptions.Single(), Is.InstanceOf<System.TimeoutException>());
-        socket.Auctions.Verify(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(),
-            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference FaultAfterTimeout<T>(Func<Task<T>, Task> waitForTimeout, Exception failure)
+    {
+        var pending = new TaskCompletionSource<T>();
+        waitForTimeout(pending.Task).GetAwaiter().GetResult();
+        pending.SetException(failure);
+        return new WeakReference(pending.Task);
     }
 
     [Test]
