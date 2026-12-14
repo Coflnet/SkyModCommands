@@ -339,11 +339,48 @@ public class FlipStreamTests
     [TestCase(2)]
     [TestCase(999)]
     [TestCase(2000)]
+    [TestCase(5000)]
     public void DelayUntilSkipsTheDueTimeThatJustFired(double offsetMs)
     {
         var firedAt = new DateTime(2026, 12, 14, 12, 0, 10, DateTimeKind.Utc);
         var due = firedAt.AddMilliseconds(offsetMs);
         TimerRefresh.DelayUntil(due, firedAt, firedAt).Should().Be(TimeSpan.FromMinutes(1) + TimeSpan.FromMilliseconds(offsetMs));
+    }
+
+    [TestCase(8000, 50, 51950)]
+    [TestCase(5500, 5500, 49000)]
+    [TestCase(68000, 50, 51950)]
+    [TestCase(55000, 50, 64950)]
+    public void DelayUntilSkipsWarningsCoveredByLateFiring(int latenessMs, int lookupMs, int expectedMs)
+    {
+        var firedAt = new DateTime(2026, 12, 14, 12, 0, 10, DateTimeKind.Utc);
+        var due = firedAt.AddMilliseconds(-latenessMs);
+        var now = firedAt.AddMilliseconds(lookupMs);
+
+        TimerRefresh.DelayUntil(due, now, firedAt).Should().Be(TimeSpan.FromMilliseconds(expectedMs));
+    }
+
+    [Test]
+    public void SuppressedFallbackKeepsNextFlipTime()
+    {
+        var timer = new TimerRefresh();
+        var firedAt = new DateTime(2026, 12, 14, 12, 0, 10, DateTimeKind.Utc);
+        timer.OnTimer(firedAt, null, () => Task.CompletedTask);
+        timer.OnTimer(firedAt.AddSeconds(5), null, () => Task.CompletedTask);
+
+        Assert.That(timer.NextFlipTime, Is.EqualTo(firedAt.AddSeconds(70)));
+    }
+
+    [Test]
+    public void TimerBroadcastsAgainAfterClockMovesBackwards()
+    {
+        var timer = new TimerRefresh();
+        var firedAt = new DateTime(2026, 12, 14, 12, 0, 10, DateTimeKind.Utc);
+        var broadcasts = 0;
+        timer.OnTimer(firedAt, () => broadcasts++, () => Task.CompletedTask);
+        timer.OnTimer(firedAt.AddMinutes(-2), () => broadcasts++, () => Task.CompletedTask);
+
+        Assert.That(broadcasts, Is.EqualTo(2));
     }
 
     [Test]
@@ -352,7 +389,7 @@ public class FlipStreamTests
         var now = DateTime.UtcNow;
         using var fired = new ManualResetEventSlim();
         using var timer = new Timer(_ => fired.Set(), null, Timeout.Infinite, Timeout.Infinite);
-        var delay = TimerRefresh.DelayUntil(now.AddMilliseconds(-1), now, now, TimeSpan.FromMilliseconds(50));
+        var delay = TimerRefresh.DelayUntil(now.AddMilliseconds(-1), now, now.AddSeconds(-58));
         timer.Change(delay, TimeSpan.FromMilliseconds(50));
         fired.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
     }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.PlayerState.Client.Api;
@@ -18,8 +19,17 @@ public abstract class ItemSelectCommand<T> : McCommand where T : ItemSelectComma
     {
         if (socket.SessionInfo.McName == null)
             throw new CoflnetException("not logged in", "Your minecraft account could not be confirmed, please run /cofl verify");
-        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
-        var inventory = await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName);
+        List<PlayerState.Client.Model.Item> inventory;
+        try
+        {
+            inventory = await CommandLookup.WithTimeout(token => GetInventory(socket, token));
+        }
+        catch (TimeoutException e)
+        {
+            socket.Error(e, "Failed to load inventory for item selection");
+            socket.Dialog(db => db.MsgLine("Inventory lookup timed out. Please try again."));
+            return;
+        }
         inventory = FilterItems(inventory);
         if (args.Length > 1)
         {
@@ -45,6 +55,13 @@ public abstract class ItemSelectCommand<T> : McCommand where T : ItemSelectComma
                             GetInventoryRepresent(socket, item),
                             $"{context} {i * 9 + j}",
                             $"{hoverPrefix}{item.ItemName}\n{item.Description}")).LineBreak()));
+    }
+
+    private static async Task<List<PlayerState.Client.Model.Item>> GetInventory(MinecraftSocket socket, CancellationToken cancellationToken)
+    {
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName, cancellationToken: cancellationToken);
     }
 
     /// <summary>

@@ -52,9 +52,9 @@ public class PlayerDataAccess
     /// <summary>
     /// Throws if this connection may not read the state of the account it connected as
     /// </summary>
-    public async Task EnsureCanReadOwn(IMinecraftSocket socket)
+    public async Task EnsureCanReadOwn(IMinecraftSocket socket, CancellationToken cancellationToken = default)
     {
-        if (await CanReadOwn(socket))
+        if (await CanReadOwn(socket, cancellationToken))
             return;
         throw new CoflnetException("not_verified",
             $"Could not confirm that you may see the data of this minecraft account. If it is yours, please login and verify it with {McColorCodes.AQUA}/cofl verify{McColorCodes.WHITE} and try again.");

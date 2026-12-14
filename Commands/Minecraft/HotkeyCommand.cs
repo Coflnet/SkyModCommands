@@ -22,7 +22,6 @@ public class HotkeyCommand : McCommand
     /// Enchantments worth less than this (or without any bazaar price, eg. from the enchantment table) are left out of the item link
     /// </summary>
     public const int MinEnchantValueForLink = 50_000;
-    private static readonly TimeSpan OptionalLookupTimeout = TimeSpan.FromSeconds(5);
 
     public override async Task Execute(MinecraftSocket socket, string arguments)
     {
@@ -51,8 +50,11 @@ public class HotkeyCommand : McCommand
         }
         if (parts[0] == "craftbreakdown")
         {
-            var (itemIndex, _) = await TryGetItemIndex(socket, auction);
-            socket.ExecuteCommand("/cofl craftbreakdown " + itemIndex);
+            var (itemIndex, available) = await TryGetItemIndex(socket, auction);
+            if (available)
+                socket.ExecuteCommand("/cofl craftbreakdown " + itemIndex);
+            else
+                socket.Dialog(db => db.MsgLine("Could not load your inventory. Try the hotkey again in a moment."));
             return;
         }
         if (socket.Settings.ModSettings.Hotkeys?.TryGetValue(parts[0], out var command) == true)
@@ -118,7 +120,7 @@ public class HotkeyCommand : McCommand
         }
         catch (TimeoutException)
         {
-            ObserveLateFault(valuesTask);
+            CommandLookup.ObserveLateFault(valuesTask);
             socket.Dialog(db => db.MsgLine($"{McColorCodes.RED}Price lookup timed out, please try again, or create a report"));
             return null;
         }
@@ -136,35 +138,11 @@ public class HotkeyCommand : McCommand
         return null;
     }
 
-    private static async Task<T> WithTimeout<T>(Func<CancellationToken, Task<T>> lookup, TimeSpan? timeout = null)
-    {
-        using var deadline = new CancellationTokenSource(timeout ?? OptionalLookupTimeout);
-        Task<T>? task = null;
-        try
-        {
-            // Stop waiting even if the client ignores cancellation.
-            task = lookup(deadline.Token);
-            return await task.WaitAsync(deadline.Token);
-        }
-        catch (OperationCanceledException e) when (deadline.IsCancellationRequested)
-        {
-            if (task != null)
-                ObserveLateFault(task);
-            throw new TimeoutException("Hotkey lookup timed out", e);
-        }
-    }
-
-    private static void ObserveLateFault(Task task)
-    {
-        _ = task.ContinueWith(static faulted => { _ = faulted.Exception; }, CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-    }
-
     private static async Task<(int index, bool available)> TryGetItemIndex(MinecraftSocket socket, SaveAuction auction)
     {
         try
         {
-            return (await WithTimeout(token => GetItemIndex(socket, auction, token)), true);
+            return (await CommandLookup.WithTimeout(token => GetItemIndex(socket, auction, token)), true);
         }
         catch (Exception e)
         {
@@ -181,7 +159,7 @@ public class HotkeyCommand : McCommand
     {
         try
         {
-            var link = await WithTimeout(token => GetLinkWithFilters(socket, auction, token));
+            var link = await CommandLookup.WithTimeout(token => GetLinkWithFilters(socket, auction, token));
             return ("Open filter on website", link, "Click to view on SkyCofl Website");
         }
         catch (Exception e)
@@ -204,7 +182,7 @@ public class HotkeyCommand : McCommand
     {
         try
         {
-            return await WithTimeout(token => IsOnBazaar(socket, tag, token));
+            return await CommandLookup.WithTimeout(token => IsOnBazaar(socket, tag, token));
         }
         catch (Exception e)
         {
@@ -218,6 +196,7 @@ public class HotkeyCommand : McCommand
         // the index of the item would leak what another player has in their inventory
         if (!await socket.GetService<PlayerDataAccess>().CanReadOwn(socket, cancellationToken))
             return -1;
+        cancellationToken.ThrowIfCancellationRequested();
         var chest = await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName, cancellationToken: cancellationToken);
         var inventoryItems = LowballCommand.GetActualInventory(chest);
         var auctionItemUUid = auction.FlatenedNBT.TryGetValue("uuid", out var uuidVal) ? uuidVal.Replace("-", "") : null;
@@ -244,7 +223,7 @@ public class HotkeyCommand : McCommand
         try
         {
             var client = socket.GetService<IAuctionsApi>();
-            var auction = await WithTimeout(token => client.ApiAuctionAuctionUuidGetWithHttpInfoAsync(
+            var auction = await CommandLookup.WithTimeout(token => client.ApiAuctionAuctionUuidGetWithHttpInfoAsync(
                 AuctionService.Instance.GetUuid(uid), cancellationToken: token), timeout);
             return JsonConvert.DeserializeObject<SaveAuction>(auction.RawContent);
         }

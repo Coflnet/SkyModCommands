@@ -90,7 +90,11 @@ namespace Coflnet.Sky.Commands.MC;
         /// <summary>
         /// The time flips are expected to come in
         /// </summary>
-        public static DateTime NextFlipTime { get; internal set; }
+        public static DateTime NextFlipTime
+        {
+            get => timerRefresh.NextFlipTime;
+            internal set => timerRefresh.NextFlipTime = value;
+        }
 
         //int IFlipConnection.UserId => int.Parse(sessionLifesycle?.UserId?.Value ?? "0");
         public string UserId
@@ -314,13 +318,8 @@ namespace Coflnet.Sky.Commands.MC;
             Commands.Add<EmblemCommand>();
 
             NextUpdateStart += () => Console.WriteLine("next update memory used " + GC.GetTotalMemory(false));
-            NextFlipTime = DateTime.UtcNow.AddSeconds(70);
-            tenSecTimer = new Timer(_ =>
-            {
-                var firedAt = DateTime.UtcNow;
-                NextFlipTime = firedAt.AddSeconds(70);
-                timerRefresh.OnTimer(firedAt, NextUpdateStart, UpdateTimer);
-            }, null, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1));
+            tenSecTimer = new Timer(_ => timerRefresh.OnTimer(DateTime.UtcNow, NextUpdateStart, UpdateTimer),
+                null, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1));
         }
 
         private static async Task UpdateTimer()

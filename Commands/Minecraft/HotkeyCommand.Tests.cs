@@ -261,13 +261,19 @@ public class HotkeyCommandTests
             It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
     }
 
-    [Test]
-    public async Task CraftBreakdownPassesDeadlineToInventoryLookup()
+    private static LinkSocket CreateCraftBreakdownSocket(bool verified = true)
     {
         var socket = new LinkSocket();
         socket.SessionInfo.McName = "TestPlayer";
         socket.SessionInfo.McUuid = "024ffd9efeb045ca8476066b2ddea273";
-        socket.SessionInfo.VerifiedMc = true;
+        socket.SessionInfo.VerifiedMc = verified;
+        return socket;
+    }
+
+    [Test]
+    public async Task CraftBreakdownPassesDeadlineToInventoryLookup()
+    {
+        var socket = CreateCraftBreakdownSocket();
         socket.PlayerState.Setup(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PlayerState.Client.Model.Item>());
 
@@ -279,21 +285,50 @@ public class HotkeyCommandTests
     }
 
     [Test]
-    public async Task CraftBreakdownFallsBackWhenInventoryLookupTimesOut()
+    public async Task CraftBreakdownHotkeyReportsTimeoutWithoutRetryingInventory()
     {
-        var socket = new LinkSocket();
-        socket.SessionInfo.McName = "TestPlayer";
-        socket.SessionInfo.McUuid = "024ffd9efeb045ca8476066b2ddea273";
-        socket.SessionInfo.VerifiedMc = true;
+        var socket = CreateCraftBreakdownSocket();
         socket.PlayerState.Setup(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .Returns(new TaskCompletionSource<List<PlayerState.Client.Model.Item>>().Task);
 
         await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("craftbreakdown|" + ItemBytes))
             .WaitAsync(TimeSpan.FromSeconds(8));
 
-        Assert.That(socket.Executed, Is.EqualTo(new[] { "/cofl craftbreakdown -1" }));
+        Assert.That(socket.Executed, Is.Empty);
+        Assert.That(socket.DialogText, Does.Contain("Could not load your inventory. Try the hotkey again"));
         socket.PlayerState.Verify(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(),
             It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
+        socket.PlayerState.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task CraftBreakdownSelectorReportsTimeoutWhenInventoryIgnoresCancellation()
+    {
+        var socket = CreateCraftBreakdownSocket();
+        socket.PlayerState.Setup(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<List<PlayerState.Client.Model.Item>>().Task);
+
+        await new CraftBreakDownCommand().Execute(socket, "\"-1\"").WaitAsync(TimeSpan.FromSeconds(8));
+
+        Assert.That(socket.DialogText, Does.Contain("Inventory lookup timed out. Please try again."));
+        socket.PlayerState.Verify(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
+        socket.PlayerState.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task CraftBreakdownSelectorBoundsInventoryAccessCheck()
+    {
+        var socket = CreateCraftBreakdownSocket(verified: false);
+        socket.Connect.Setup(c => c.ConnectMinecraftMcUuidGetAsync(socket.SessionInfo.McUuid, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<McConnect.Model.User>().Task);
+
+        await new CraftBreakDownCommand().Execute(socket, "\"-1\"").WaitAsync(TimeSpan.FromSeconds(8));
+
+        Assert.That(socket.DialogText, Does.Contain("Inventory lookup timed out. Please try again."));
+        socket.Connect.Verify(c => c.ConnectMinecraftMcUuidGetAsync(socket.SessionInfo.McUuid, It.IsAny<int>(),
+            It.Is<CancellationToken>(t => t.IsCancellationRequested)), Times.Once);
+        socket.PlayerState.VerifyNoOtherCalls();
     }
 
     [Test]

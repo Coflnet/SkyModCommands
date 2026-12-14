@@ -12,14 +12,18 @@ internal sealed class TimerRefresh
     private DateTime lastFired;
     private int inFlight;
 
+    internal DateTime NextFlipTime { get; set; } = DateTime.UtcNow.AddSeconds(70);
+
     internal void OnTimer(DateTime firedAt, Action? handlers, Func<Task> updateTimer)
     {
         lock (timerLock)
         {
             // Timer.Change cannot cancel a fallback callback that is already queued.
-            if (firedAt - lastFired <= DuplicateWindow)
+            var elapsed = firedAt - lastFired;
+            if (elapsed >= TimeSpan.Zero && elapsed <= DuplicateWindow)
                 return;
             lastFired = firedAt;
+            NextFlipTime = firedAt.AddSeconds(70);
         }
 
         if (firedAt.Minute % 2 == 0)
@@ -68,10 +72,10 @@ internal sealed class TimerRefresh
         }
     }
 
-    internal static TimeSpan DelayUntil(DateTime next, DateTime now, DateTime lastFired, TimeSpan? step = null)
+    internal static TimeSpan DelayUntil(DateTime next, DateTime now, DateTime lastFired)
     {
-        var period = step ?? TimeSpan.FromMinutes(1);
-        if ((next - lastFired).Duration() <= DuplicateWindow)
+        var period = TimeSpan.FromMinutes(1);
+        while (next - lastFired <= DuplicateWindow)
             next += period;
         if (now - next > period)
             next += period * Math.Ceiling((now - next) / period);
