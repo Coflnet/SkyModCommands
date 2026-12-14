@@ -452,7 +452,27 @@ public class FlipStreamTests
         pending.SetResult(DateTime.UtcNow);
         await Refresh();
         Assert.That(lookups, Is.EqualTo(2));
-        Assert.That(changes, Is.EqualTo(1));
+        Assert.That(changes, Is.EqualTo(2));
+    }
+
+    [TestCase(12, 12)]
+    [TestCase(2, 62)]
+    public async Task RefreshTimerRealignsAfterTimeout(int dueInSeconds, int expectedDelaySeconds)
+    {
+        var clock = new Mock<System.TimeProvider> { CallBase = true };
+        var timer = new TimerRefresh(clock.Object);
+        var pending = new TaskCompletionSource<DateTime>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var changed = new TaskCompletionSource<TimeSpan>();
+        Func<Task> refresh = () => timer.RefreshTimer(() => pending.Task, () => { }, changed.SetResult, timeout: TimeSpan.Zero);
+        await refresh.Should().ThrowAsync<TimeoutException>();
+
+        var now = new DateTime(2026, 12, 14, 12, 1, 0, DateTimeKind.Utc);
+        clock.Setup(c => c.GetUtcNow()).Returns(now);
+        timer.OnTimer(now, null, () => Task.CompletedTask);
+        pending.SetResult(now.AddSeconds(dueInSeconds));
+
+        var delay = await changed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.That(delay, Is.EqualTo(TimeSpan.FromSeconds(expectedDelaySeconds)));
     }
 
     [Test]

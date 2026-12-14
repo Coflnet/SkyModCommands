@@ -52,26 +52,32 @@ internal sealed class TimerRefresh(TimeProvider? timeProvider = null)
         if (Interlocked.Exchange(ref inFlight, 1) != 0)
             return;
 
-        Task<DateTime>? lookup = null;
+        // Only bound the caller's wait. A retrying retriever still owns the slot and the schedule.
+        var refresh = LookupAndReschedule(getNext, changeTimer);
         try
         {
-            lookup = getNext();
-            var next = await lookup.WaitAsync(timeout ?? TimeSpan.FromMinutes(1));
+            var next = await refresh.WaitAsync(timeout ?? TimeSpan.FromMinutes(1));
             onNext?.Invoke(next);
+        }
+        catch (TimeoutException)
+        {
+            CommandLookup.ObserveLateFault(refresh);
+            throw;
+        }
+    }
+
+    private async Task<DateTime> LookupAndReschedule(Func<Task<DateTime>> getNext, Action<TimeSpan> changeTimer)
+    {
+        try
+        {
+            var next = await getNext();
             lock (timerLock)
                 changeTimer(DelayUntil(next, clock.GetUtcNow().UtcDateTime, lastFired));
+            return next;
         }
         finally
         {
-            // The retriever can retry forever. Keep its slot until it actually stops, even after timeout.
-            if (lookup == null || lookup.IsCompletedSuccessfully)
-                Volatile.Write(ref inFlight, 0);
-            else
-                _ = lookup.ContinueWith(t =>
-                {
-                    _ = t.Exception;
-                    Volatile.Write(ref inFlight, 0);
-                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            Volatile.Write(ref inFlight, 0);
         }
     }
 

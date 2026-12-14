@@ -243,10 +243,7 @@ public class HotkeyCommandTests
     [Test]
     public async Task ExecuteDisablesLowballOfferWhenInventoryLookupTimesOut()
     {
-        var socket = CreateExecuteSocket(new Api.Client.Client.ApiException(404, "auction not found"));
-        socket.SessionInfo.McName = "TestPlayer";
-        socket.SessionInfo.McUuid = "024ffd9efeb045ca8476066b2ddea273";
-        socket.SessionInfo.VerifiedMc = true;
+        var socket = CreateExecuteSocket(new Api.Client.Client.ApiException(404, "auction not found"), CreateCraftBreakdownSocket());
         socket.PlayerState.Setup(p => p.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .Returns(new TaskCompletionSource<List<PlayerState.Client.Model.Item>>().Task);
 
@@ -268,6 +265,58 @@ public class HotkeyCommandTests
         socket.SessionInfo.McUuid = "024ffd9efeb045ca8476066b2ddea273";
         socket.SessionInfo.VerifiedMc = verified;
         return socket;
+    }
+
+    [TestCase("craftbreakdown", "/cofl craftbreakdown 10")]
+    [TestCase("valuehotkey", "/cofl lowball offer 1")]
+    public async Task HotkeyUsesDestinationPickerIndexWithLeadingChestSlots(string hotkey, string expected)
+    {
+        var socket = CreateExecuteSocket(new InvalidOperationException("no lbin"), CreateCraftBreakdownSocket());
+        var auction = new SaveAuction();
+        NBT.FillDetails(auction, ItemBytes, true);
+        var chest = Enumerable.Range(0, 45).Select(i => new PlayerState.Client.Model.Item { ItemName = $"Item {i}" }).ToList();
+        chest[10].ExtraAttributes = new() { ["uuid"] = auction.FlatenedNBT["uuid"] };
+        socket.PlayerState.Setup(api => api.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(chest);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject(hotkey + "|" + ItemBytes));
+
+        Assert.That(socket.Executed.Concat(socket.DialogParts.Select(p => p.onClick)), Does.Contain(expected));
+    }
+
+    [TestCase("1", 1)]
+    [TestCase(" 1", 1)]
+    [TestCase("-1", null)]
+    [TestCase("", null)]
+    public async Task CraftBreakdownSelectsInventorySlotOrShowsPicker(string arguments, int? slot)
+    {
+        var socket = CreateCraftBreakdownSocket();
+        var inventory = new List<PlayerState.Client.Model.Item> { new() { ItemName = "First" }, new() { ItemName = "Second" } };
+        socket.PlayerState.Setup(api => api.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(inventory);
+        var command = new RecordingCraftBreakDownCommand();
+
+        await command.Execute(socket, JsonConvert.SerializeObject(arguments));
+
+        if (slot.HasValue)
+        {
+            Assert.That(command.Item, Is.SameAs(inventory[slot.Value]));
+            Assert.That(socket.DialogParts, Is.Empty);
+            return;
+        }
+        Assert.That(command.Item, Is.Null);
+        Assert.That(socket.DialogText, Does.Contain("Select the item you want to share"));
+    }
+
+    private sealed class RecordingCraftBreakDownCommand : CraftBreakDownCommand
+    {
+        public PlayerState.Client.Model.Item Item { get; private set; }
+
+        protected override Task SelectedItem(MinecraftSocket socket, string context, PlayerState.Client.Model.Item item)
+        {
+            Item = item;
+            return Task.CompletedTask;
+        }
     }
 
     [Test]
@@ -515,9 +564,9 @@ public class HotkeyCommandTests
         Assert.That(socket.ErrorExceptions, Is.Empty);
     }
 
-    private static LinkSocket CreateExecuteSocket(System.Exception lowestBinFailure)
+    private static LinkSocket CreateExecuteSocket(System.Exception lowestBinFailure, LinkSocket socket = null)
     {
-        var socket = new LinkSocket();
+        socket ??= new LinkSocket();
         var settings = new FlipSettings() { ModSettings = new ModSettings() { Hotkeys = new Dictionary<string, string>() } };
         socket.SetLifecycle(new ModSessionLifesycle(socket) { FlipSettings = SelfUpdatingValue<FlipSettings>.CreateNoUpdate(settings) });
         socket.Auctions.Setup(a => a.ApiAuctionAuctionUuidGetWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))

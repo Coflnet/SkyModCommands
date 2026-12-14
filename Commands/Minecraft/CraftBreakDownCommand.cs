@@ -32,7 +32,7 @@ public class CraftBreakDownCommand : ItemSelectCommand<CraftBreakDownCommand>
     public override async Task Execute(MinecraftSocket socket, string arguments)
     {
         var args = arguments.Trim('"').Split(' ');
-        await HandleSelectionOrDisplaySelect(socket, args, null, $"Select item to get the cost for \n");
+        await HandleSelectionOrDisplaySelect(socket, args, null, $"Select item to get the cost for \n", allowBareSlot: true);
     }
 
     protected override async Task SelectedItem(MinecraftSocket socket, string context, Item item)

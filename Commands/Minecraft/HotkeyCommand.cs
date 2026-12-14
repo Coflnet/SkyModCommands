@@ -50,7 +50,7 @@ public class HotkeyCommand : McCommand
         }
         if (parts[0] == "craftbreakdown")
         {
-            var (itemIndex, available) = await TryGetItemIndex(socket, auction, optional: false);
+            var (itemIndex, available) = await TryGetItemIndex(socket, auction, forLowball: false);
             if (available)
                 socket.ExecuteCommand("/cofl craftbreakdown " + itemIndex);
             else
@@ -66,7 +66,7 @@ public class HotkeyCommand : McCommand
 
         var sniperService = socket.GetService<ISniperClient>();
         var valuesTask = sniperService.GetPrices([auction]);
-        var inventoryTask = TryGetItemIndex(socket, auction, optional: true);
+        var inventoryTask = TryGetItemIndex(socket, auction, forLowball: true);
         var filterLinkTask = TryGetFilterLink(socket, auction);
 
         var price = await TryGetPrice(socket, valuesTask);
@@ -138,14 +138,14 @@ public class HotkeyCommand : McCommand
         return null;
     }
 
-    private static async Task<(int index, bool available)> TryGetItemIndex(MinecraftSocket socket, SaveAuction auction, bool optional)
+    private static async Task<(int index, bool available)> TryGetItemIndex(MinecraftSocket socket, SaveAuction auction, bool forLowball)
     {
         try
         {
-            return (await CommandLookup.WithTimeout(token => GetItemIndex(socket, auction, token)), true);
+            return (await CommandLookup.WithTimeout(token => GetItemIndex(socket, auction, forLowball, token)), true);
         }
-        // Let the command dispatcher show Coflnet errors, including those returned as HTTP 400 by PlayerState.
-        catch (Exception e) when (optional || e is not (CoflnetException or PlayerState.Client.Client.ApiException { ErrorCode: 400 }))
+        // Only the lowball button is optional. Surface PlayerState instructions for craft breakdown.
+        catch (Exception e) when (forLowball || e is not (CoflnetException or PlayerState.Client.Client.ApiException { ErrorCode: 400 }))
         {
             socket.Error(e, "Failed to load inventory for hotkey item");
             return (-1, false);
@@ -192,24 +192,18 @@ public class HotkeyCommand : McCommand
         }
     }
 
-    private static async Task<int> GetItemIndex(MinecraftSocket socket, SaveAuction auction, CancellationToken cancellationToken)
+    private static async Task<int> GetItemIndex(MinecraftSocket socket, SaveAuction auction, bool forLowball, CancellationToken cancellationToken)
     {
         // the index of the item would leak what another player has in their inventory
         if (!await socket.GetService<PlayerDataAccess>().CanReadOwn(socket, cancellationToken))
             return -1;
         cancellationToken.ThrowIfCancellationRequested();
         var chest = await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName, cancellationToken: cancellationToken);
-        var inventoryItems = LowballCommand.GetActualInventory(chest);
-        var auctionItemUUid = auction.FlatenedNBT.TryGetValue("uuid", out var uuidVal) ? uuidVal.Replace("-", "") : null;
-        var index = inventoryItems
-            .Select((i, idx) => new { i, idx })
-            .Where(x => x.i.ExtraAttributes != null
-                && x.i.ExtraAttributes.TryGetValue("uuid", out var uuid)
-                && (uuid as string)?.Replace("-", "") == auctionItemUUid)
-            .Select(x => x.idx)
-            .DefaultIfEmpty(-1)
-            .First();
-        return index;
+        // Match the list indexed by the destination command's picker.
+        var items = forLowball ? LowballCommand.GetActualInventory(chest) : chest;
+        var auctionItemUuid = auction.FlatenedNBT.TryGetValue("uuid", out var uuidVal) ? uuidVal.Replace("-", "") : null;
+        return items.FindIndex(item => item?.ExtraAttributes?.TryGetValue("uuid", out var uuid) == true
+            && uuid is string id && id.Replace("-", "") == auctionItemUuid);
     }
 
     public static Task<string> GetLinkWithFilters(MinecraftSocket socket, SaveAuction auction, CancellationToken cancellationToken = default)
