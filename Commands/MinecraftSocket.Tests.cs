@@ -287,6 +287,65 @@ public class FlipStreamTests
         (GC.CollectionCount(2) - before).Should().Be(0);
     }
 
+    [TestCase(-1.5)]
+    [TestCase(-5)]
+    [TestCase(-0.2)]
+    [TestCase(-61000)]
+    public void DelayUntilNeverNegative(double offsetMs)
+    {
+        var now = new DateTime(2026, 12, 14, 12, 0, 30, DateTimeKind.Utc);
+        var delay = MinecraftSocket.DelayUntil(now.AddMilliseconds(offsetMs), now);
+        delay.Should().BeGreaterThanOrEqualTo(TimeSpan.Zero);
+        delay.Should().BeLessThanOrEqualTo(TimeSpan.FromMinutes(1));
+    }
+
+    [Test]
+    public void DelayUntilKeepsPositiveDelay()
+    {
+        var now = new DateTime(2026, 12, 14, 12, 0, 30, DateTimeKind.Utc);
+        MinecraftSocket.DelayUntil(now.AddSeconds(7), now).Should().Be(TimeSpan.FromSeconds(7));
+    }
+
+    [TestCase(0)]
+    [TestCase(2)]
+    [TestCase(999)]
+    public void DelayUntilSkipsTheDueTimeThatJustFired(double offsetMs)
+    {
+        // the timer fires at its due time, so a due time a few ms ahead is the one that just fired: firing again would run the update twice
+        var now = new DateTime(2026, 12, 14, 12, 0, 30, DateTimeKind.Utc);
+        MinecraftSocket.DelayUntil(now.AddMilliseconds(offsetMs), now).Should().Be(TimeSpan.FromMinutes(1) + TimeSpan.FromMilliseconds(offsetMs));
+    }
+
+    [Test]
+    public void TimerChangedWithLateDueTimeStillFires()
+    {
+        var now = DateTime.UtcNow;
+        var fired = new ManualResetEventSlim();
+        using var timer = new Timer(_ => fired.Set(), null, Timeout.Infinite, Timeout.Infinite);
+        var delay = MinecraftSocket.DelayUntil(now.AddMilliseconds(-1.5), now, TimeSpan.FromMilliseconds(50));
+        timer.Change(delay, TimeSpan.FromMilliseconds(50));
+        fired.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task RefreshTimerSetsGaugeEvenWhenUpdateTimeFails()
+    {
+        var gaugeSet = false;
+        Func<Task<DateTime>> failing = () => throw new InvalidOperationException("updater down");
+        var act = () => MinecraftSocket.RefreshTimer(failing, () => gaugeSet = true, _ => { });
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        gaugeSet.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task RefreshTimerPassesNonNegativeDelay()
+    {
+        TimeSpan? changed = null;
+        await MinecraftSocket.RefreshTimer(() => Task.FromResult(DateTime.UtcNow.AddMilliseconds(-1.5)), () => { }, d => changed = d);
+        changed.Should().NotBeNull();
+        changed!.Value.Should().BeGreaterThanOrEqualTo(TimeSpan.Zero);
+    }
+
     private class TestCommand : McCommand
     {
         public override Task Execute(MinecraftSocket socket, string arguments) => Task.CompletedTask;

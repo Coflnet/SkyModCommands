@@ -343,13 +343,50 @@ namespace Coflnet.Sky.Commands.MC
         {
             Task.Run(async () =>
             {
-                using var updateSpan = DiHandler.ServiceProvider.GetRequiredService<ActivitySource>().StartActivity("timeupdate");
-                DateTime next = await GetNext10SecTime();
-                updateSpan?.SetTag("time", next.ToString(CultureInfo.InvariantCulture));
-                tenSecTimer?.Change(next - DateTime.UtcNow, TimeSpan.FromMinutes(1));
-                PremUserCount.Set(DiHandler.GetService<FlipperService>().PremiumUserCount);
+                try
+                {
+                    using var updateSpan = DiHandler.ServiceProvider.GetRequiredService<ActivitySource>().StartActivity("timeupdate");
+                    await RefreshTimer(GetNext10SecTime,
+                        () => PremUserCount.Set(DiHandler.GetService<FlipperService>().PremiumUserCount),
+                        delay => tenSecTimer?.Change(delay, TimeSpan.FromMinutes(1)),
+                        next => updateSpan?.SetTag("time", next.ToString(CultureInfo.InvariantCulture)));
+                }
+                catch (Exception ex)
+                {
+                    dev.Logger.Instance.Error(ex, "updating ten second timer");
+                }
             }, new CancellationTokenSource(15000).Token);
         }
+
+        /// <summary>
+        /// Sets the gauge first so a failing or slow update time source can't skip it, then reschedules the timer.
+        /// </summary>
+        internal static async Task RefreshTimer(Func<Task<DateTime>> getNext, Action setGauge, Action<TimeSpan> changeTimer, Action<DateTime>? onNext = null)
+        {
+            setGauge();
+            var next = await getNext();
+            onNext?.Invoke(next);
+            changeTimer(DelayUntil(next, DateTime.UtcNow));
+        }
+
+        /// <summary>
+        /// Delay until <paramref name="next"/>, moved forward by whole steps (minutes by default) while it is in the past.
+        /// The timer fires exactly at the previous due time so the delay is often a few ms negative,
+        /// which Timer.Change rejects (below -1) or treats as Infinite (-1ms) and disables the timer.
+        /// A due time closer than <see cref="MinTimerLead"/> counts as the one that just fired, so the timer can't fire twice in a row.
+        /// </summary>
+        internal static TimeSpan DelayUntil(DateTime next, DateTime now, TimeSpan? step = null)
+        {
+            var delay = next - now;
+            var stepSize = step ?? TimeSpan.FromMinutes(1);
+            var lead = stepSize < MinTimerLead * 2 ? TimeSpan.Zero : MinTimerLead;
+            if (delay >= lead)
+                return delay;
+            var stepsLate = Math.Ceiling((lead - delay) / stepSize);
+            return delay + stepSize * stepsLate;
+        }
+
+        private static readonly TimeSpan MinTimerLead = TimeSpan.FromSeconds(1);
 
         private static async Task<DateTime> GetNext10SecTime()
         {
