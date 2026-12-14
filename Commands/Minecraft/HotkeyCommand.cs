@@ -142,7 +142,7 @@ public class HotkeyCommand : McCommand
     {
         try
         {
-            return (await CommandLookup.WithTimeout(token => GetItemIndex(socket, auction, forLowball, token)), true);
+            return (await CommandLookup.WithTimeout(token => GetItemIndex(socket, auction, token)), true);
         }
         // Only the lowball button is optional. Surface PlayerState instructions for craft breakdown.
         catch (Exception e) when (forLowball || e is not (CoflnetException or PlayerState.Client.Client.ApiException { ErrorCode: 400 }))
@@ -192,15 +192,14 @@ public class HotkeyCommand : McCommand
         }
     }
 
-    private static async Task<int> GetItemIndex(MinecraftSocket socket, SaveAuction auction, bool forLowball, CancellationToken cancellationToken)
+    private static async Task<int> GetItemIndex(MinecraftSocket socket, SaveAuction auction, CancellationToken cancellationToken)
     {
         // the index of the item would leak what another player has in their inventory
         if (!await socket.GetService<PlayerDataAccess>().CanReadOwn(socket, cancellationToken))
             return -1;
         cancellationToken.ThrowIfCancellationRequested();
         var chest = await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName, cancellationToken: cancellationToken);
-        // Match the list indexed by the destination command's picker.
-        var items = forLowball ? LowballCommand.GetActualInventory(chest) : chest;
+        var items = LowballCommand.GetActualInventory(chest);
         var auctionItemUuid = auction.FlatenedNBT.TryGetValue("uuid", out var uuidVal) ? uuidVal.Replace("-", "") : null;
         return items.FindIndex(item => item?.ExtraAttributes?.TryGetValue("uuid", out var uuid) == true
             && uuid is string id && id.Replace("-", "") == auctionItemUuid);

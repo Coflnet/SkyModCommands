@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +14,7 @@ namespace Coflnet.Sky.Commands.MC;
 
 public abstract class ItemSelectCommand<T> : McCommand where T : ItemSelectCommand<T>
 {
-    protected async Task HandleSelectionOrDisplaySelect(MinecraftSocket socket, string[] args, string context, string hoverPrefix, bool allowBareSlot = false)
+    protected async Task HandleSelectionOrDisplaySelect(MinecraftSocket socket, string[] args, string context, string hoverPrefix)
     {
         if (socket.SessionInfo.McName == null)
             throw new CoflnetException("not logged in", "Your minecraft account could not be confirmed, please run /cofl verify");
@@ -31,10 +30,7 @@ public abstract class ItemSelectCommand<T> : McCommand where T : ItemSelectComma
             return;
         }
         inventory = FilterItems(inventory);
-        int index;
-        if (args.Length > 1)
-            index = int.Parse(args[^1]);
-        else if (!allowBareSlot || !int.TryParse(args.SingleOrDefault(), out index) || index < 0)
+        if (args.Length <= 1)
         {
             socket.Dialog(db => db.MsgLine("Select the item you want to share").ForEach(inventory.Batch(9),
                     (db, itemRow, i) => db.ForEach(itemRow, (db, item, j)
@@ -45,6 +41,7 @@ public abstract class ItemSelectCommand<T> : McCommand where T : ItemSelectComma
             return;
         }
 
+        var index = int.Parse(args[^1]);
         if (index < 0 || index >= inventory.Count)
         {
             Activity.Current.Log($"Invalid index {index} for {socket.SessionInfo.McName} in {context}");

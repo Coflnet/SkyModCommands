@@ -267,9 +267,9 @@ public class HotkeyCommandTests
         return socket;
     }
 
-    [TestCase("craftbreakdown", "/cofl craftbreakdown 10")]
+    [TestCase("craftbreakdown", "/cofl craftbreakdown 1")]
     [TestCase("valuehotkey", "/cofl lowball offer 1")]
-    public async Task HotkeyUsesDestinationPickerIndexWithLeadingChestSlots(string hotkey, string expected)
+    public async Task HotkeyUsesInventoryIndexWithLeadingChestSlots(string hotkey, string expected)
     {
         var socket = CreateExecuteSocket(new InvalidOperationException("no lbin"), CreateCraftBreakdownSocket());
         var auction = new SaveAuction();
@@ -284,7 +284,31 @@ public class HotkeyCommandTests
         Assert.That(socket.Executed.Concat(socket.DialogParts.Select(p => p.onClick)), Does.Contain(expected));
     }
 
-    [TestCase("1", 1)]
+    [Test]
+    public async Task CraftBreakdownHotkeyShowsPickerWhenInventoryShifts()
+    {
+        var socket = CreateCraftBreakdownSocket();
+        var auction = new SaveAuction();
+        NBT.FillDetails(auction, ItemBytes, true);
+        var inventory = Enumerable.Range(0, 36).Select(i => new PlayerState.Client.Model.Item { ItemName = $"Item {i}" }).ToList();
+        inventory[28].ExtraAttributes = new() { ["uuid"] = auction.FlatenedNBT["uuid"] };
+        var chest = Enumerable.Range(0, 9).Select(_ => new PlayerState.Client.Model.Item()).Concat(inventory).ToList();
+        socket.PlayerState.SetupSequence(api => api.PlayerStatePlayerIdLastChestGetAsync("TestPlayer", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(inventory)
+            .ReturnsAsync(chest);
+
+        await new HotkeyCommand().Execute(socket, JsonConvert.SerializeObject("craftbreakdown|" + ItemBytes));
+        const string prefix = "/cofl craftbreakdown ";
+        var followUp = socket.Executed.Single();
+        Assert.That(followUp, Is.EqualTo(prefix + "28"));
+        var command = new RecordingCraftBreakDownCommand();
+        await command.Execute(socket, JsonConvert.SerializeObject(followUp[prefix.Length..]));
+
+        Assert.That(command.Item, Is.Null, $"Selected {command.Item?.ItemName} from a stale slot");
+        Assert.That(socket.DialogText, Does.Contain("Select the item you want to share"));
+    }
+
+    [TestCase("1", null)]
     [TestCase(" 1", 1)]
     [TestCase("-1", null)]
     [TestCase("", null)]
