@@ -17,8 +17,8 @@ using System.Globalization;
 using System.Threading;
 using System.Text.RegularExpressions;
 #nullable enable
-namespace Coflnet.Sky.Commands.MC
-{
+namespace Coflnet.Sky.Commands.MC;
+
     /// <summary>
     /// Main connection point for the mod.
     /// Handles establishing, authorization and handling of messages for a session
@@ -90,7 +90,11 @@ namespace Coflnet.Sky.Commands.MC
         /// <summary>
         /// The time flips are expected to come in
         /// </summary>
-        public static DateTime NextFlipTime { get; internal set; }
+        public static DateTime NextFlipTime
+        {
+            get => timerRefresh.NextFlipTime;
+            internal set => timerRefresh.NextFlipTime = value;
+        }
 
         //int IFlipConnection.UserId => int.Parse(sessionLifesycle?.UserId?.Value ?? "0");
         public string UserId
@@ -112,7 +116,8 @@ namespace Coflnet.Sky.Commands.MC
 
         public List<LowPricedAuction> LastPurchased { get; } = new List<LowPricedAuction>();
 
-        private static Timer? tenSecTimer;
+        private static readonly Timer tenSecTimer;
+        private static readonly TimerRefresh timerRefresh = new();
         private static IAhActive ahActive => DiHandler.GetService<IAhActive>();
         public IAhActive AhActive => ahActive;
 
@@ -312,43 +317,25 @@ namespace Coflnet.Sky.Commands.MC
             Commands.Add<CopperCommand>();
             Commands.Add<EmblemCommand>();
 
-            new MinecraftSocket().TryAsyncTimes(async () =>
-            {
-                NextUpdateStart += () => Console.WriteLine("next update memmory used " + GC.GetTotalMemory(false));
-                NextFlipTime = DateTime.UtcNow + TimeSpan.FromSeconds(70);
-                Timer selfTimer = null!;
-                selfTimer = new Timer((t) =>
-                {
-                    try
-                    {
-                        NextFlipTime = DateTime.UtcNow + TimeSpan.FromSeconds(70);
-                        NextUpdateStart?.Invoke();
-                        if (DateTime.UtcNow.Minute % 2 == 0)
-                            UpdateTimer();
-                        if (selfTimer != tenSecTimer)
-                            selfTimer?.Dispose();
-                    }
-                    catch (Exception ex)
-                    {
-                        dev.Logger.Instance.Error(ex, "sending next update");
-                    }
-                }, null, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1));
-                tenSecTimer = selfTimer;
-                var next = await GetNext10SecTime();
-                Console.WriteLine($"started timer to start at {next} now its {DateTime.UtcNow}");
-            }, "starting timer");
+            NextUpdateStart += () => Console.WriteLine("next update memory used " + GC.GetTotalMemory(false));
+            tenSecTimer = new Timer(_ => timerRefresh.OnTimer(DateTime.UtcNow, NextUpdateStart, UpdateTimer),
+                null, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1));
         }
 
-        private static void UpdateTimer()
+        private static async Task UpdateTimer()
         {
-            Task.Run(async () =>
+            try
             {
                 using var updateSpan = DiHandler.ServiceProvider.GetRequiredService<ActivitySource>().StartActivity("timeupdate");
-                DateTime next = await GetNext10SecTime();
-                updateSpan?.SetTag("time", next.ToString(CultureInfo.InvariantCulture));
-                tenSecTimer?.Change(next - DateTime.UtcNow, TimeSpan.FromMinutes(1));
-                PremUserCount.Set(DiHandler.GetService<FlipperService>().PremiumUserCount);
-            }, new CancellationTokenSource(15000).Token);
+                await timerRefresh.RefreshTimer(GetNext10SecTime,
+                    () => PremUserCount.Set(DiHandler.GetService<FlipperService>().PremiumUserCount),
+                    delay => tenSecTimer.Change(delay, TimeSpan.FromMinutes(1)),
+                    next => updateSpan?.SetTag("time", next.ToString(CultureInfo.InvariantCulture)));
+            }
+            catch (Exception ex)
+            {
+                dev.Logger.Instance.Error(ex, "updating ten second timer");
+            }
         }
 
         private static async Task<DateTime> GetNext10SecTime()
@@ -1098,7 +1085,7 @@ namespace Coflnet.Sky.Commands.MC
         }
 
 
-        private void TenSecBeforeUpdate()
+        internal void TenSecBeforeUpdate()
         {
             using var timer = CreateActivity("timer", ConSpan);
             if (ReadyState == WebSocketState.Closed)
@@ -1106,7 +1093,9 @@ namespace Coflnet.Sky.Commands.MC
                 NextUpdateStart -= TenSecBeforeUpdate;
                 return;
             }
-            sessionLifesycle.HouseKeeping();
+            if (sessionLifesycle is not { } session)
+                return;
+            session.HouseKeeping();
             if (HasFlippingDisabled())
             {
                 // ping is sent to keep the connection open (after 60 seconds inactivity its disconnected by cloudflare)
@@ -1297,4 +1286,3 @@ namespace Coflnet.Sky.Commands.MC
         }
     }
 #nullable restore
-}

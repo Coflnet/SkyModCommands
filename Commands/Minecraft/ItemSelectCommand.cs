@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.PlayerState.Client.Api;
@@ -18,33 +18,51 @@ public abstract class ItemSelectCommand<T> : McCommand where T : ItemSelectComma
     {
         if (socket.SessionInfo.McName == null)
             throw new CoflnetException("not logged in", "Your minecraft account could not be confirmed, please run /cofl verify");
-        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket);
-        var inventory = await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName);
-        inventory = FilterItems(inventory);
-        if (args.Length > 1)
+        List<PlayerState.Client.Model.Item> inventory;
+        try
         {
-            var index = int.Parse(args.Last());
-            if (index < 0 || index >= inventory.Count)
-            {
-                Activity.Current.Log($"Invalid index {index} for {socket.SessionInfo.McName} in {context}");
-                Activity.Current.Log(JsonConvert.SerializeObject(inventory));
-                throw new CoflnetException("invalid index", $"The selected item at {index} was not found in inventory");
-            }
-            var item = inventory[index];
-            if (item == null)
-            {
-                socket.SendMessage(new ChatPart("§cThere is no item in the selected slot"));
-            }
-            else
-                await SelectedItem(socket, context, item);
+            inventory = await CommandLookup.WithTimeout(token => GetInventory(socket, token));
         }
-        else
+        catch (TimeoutException e)
+        {
+            socket.Error(e, "Failed to load inventory for item selection");
+            socket.Dialog(db => db.MsgLine("Inventory lookup timed out. Please try again."));
+            return;
+        }
+        inventory = FilterItems(inventory);
+        if (args.Length <= 1)
+        {
             socket.Dialog(db => db.MsgLine("Select the item you want to share").ForEach(inventory.Batch(9),
                     (db, itemRow, i) => db.ForEach(itemRow, (db, item, j)
                         => db.CoflCommand<T>(
                             GetInventoryRepresent(socket, item),
                             $"{context} {i * 9 + j}",
                             $"{hoverPrefix}{item.ItemName}\n{item.Description}")).LineBreak()));
+            return;
+        }
+
+        var index = int.Parse(args[^1]);
+        if (index < 0 || index >= inventory.Count)
+        {
+            Activity.Current.Log($"Invalid index {index} for {socket.SessionInfo.McName} in {context}");
+            Activity.Current.Log(JsonConvert.SerializeObject(inventory));
+            throw new CoflnetException("invalid index", $"The selected item at {index} was not found in inventory");
+        }
+
+        var item = inventory[index];
+        if (item == null)
+        {
+            socket.SendMessage(new ChatPart("§cThere is no item in the selected slot"));
+            return;
+        }
+        await SelectedItem(socket, context, item);
+    }
+
+    private static async Task<List<PlayerState.Client.Model.Item>> GetInventory(MinecraftSocket socket, CancellationToken cancellationToken)
+    {
+        await socket.GetService<PlayerDataAccess>().EnsureCanReadOwn(socket, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return await socket.GetService<IPlayerStateApi>().PlayerStatePlayerIdLastChestGetAsync(socket.SessionInfo.McName, cancellationToken: cancellationToken);
     }
 
     /// <summary>
