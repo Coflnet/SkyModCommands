@@ -50,7 +50,6 @@ public class AnankeCommand : ReadOnlyListCommand<AnankeCommand.Element>
         { "ENCHANTMENT_SNIPE_4", ("Experimentation Table", 500_000, 0) },
         { "ENCHANTMENT_LIFE_STEAL_5", ("Experimentation Table", 500_000, 0) },
         { "GOLD_BOTTLE_CAP", ("Experimentation Table", 500_000, 0) },
-        { "ENCHANTMENT_LOOTING_5", ("Experimentation Table", 500_000, 0) },
         { "ENCHANTMENT_FIRST_STRIKE_5", ("Experimentation Table", 500_000, 0) },
         { "ENCHANTMENT_FIRE_PROTECTION_7", ("Experimentation Table", 500_000, 0) },
         { "ENCHANTMENT_CUBISM_6", ("Experimentation Table", 500_000, 0) },
