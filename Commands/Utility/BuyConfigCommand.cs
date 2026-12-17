@@ -16,6 +16,8 @@ namespace Coflnet.Sky.Commands.MC;
 
 public class BuyConfigCommand : ArgumentsCommand
 {
+    public const string SellerDetails = "Coflnet GmbH, Hüttenweg 14, 94556 Neuschönau, Germany";
+
     private const string PurchaseProduct = "config-purchase";
     internal const int UpdateTermYears = 5;
     internal const int UpdateExtensionYears = 2;
@@ -383,7 +385,7 @@ public class BuyConfigCommand : ArgumentsCommand
         {
             schemaVersion = 3,
             orderType = "expert-config-license-and-updates",
-            seller = "Coflnet GmbH, Dorfstraße 27a, 84163 Marklkofen, Germany",
+            seller = SellerDetails,
             expert = seller,
             config = new
             {
