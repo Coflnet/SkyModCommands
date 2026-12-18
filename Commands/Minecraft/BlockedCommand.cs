@@ -319,7 +319,7 @@ namespace Coflnet.Sky.Commands.MC
                         + $"\nand might overvalue estimations.\nCheck the description for each of them.\n{McColorCodes.GRAY}Click this to open algorithm explanation video";
                     clickAction = "https://www.youtube.com/watch?v=nfMo5CeJDgc&list=PLDpPmxIcq9tAssQlyJMBlSmSg5JOpq699&index=9&pp=iAQB";
                 }
-                var text = $"{McColorCodes.DARK_GRAY}> {formatedName}{McColorCodes.GRAY} (+{socket.FormatPrice(profit)})";
+                var text = $"{McColorCodes.DARK_GRAY}> {formatedName}{McColorCodes.GRAY} ({(profit > 0 ? "+" : "")}{socket.FormatPrice(profit)})";
                 if (string.IsNullOrEmpty(longReason))
                     longReason = $" {McColorCodes.GRAY} because {McColorCodes.WHITE}{b.Reason}";
 
