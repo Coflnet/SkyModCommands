@@ -7,10 +7,7 @@ using WebSocketSharp.Server;
 using Coflnet.Sky.Commands.MC;
 using System.Threading.Tasks;
 using System;
-using Coflnet.Sky.ModCommands.Services.Vps;
 using Coflnet.Sky.Commands.Shared;
-using System.Text;
-using Coflnet.Sky.Core;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Coflnet.Sky.ModCommands.MC
@@ -25,30 +22,12 @@ namespace Coflnet.Sky.ModCommands.MC
             var server = new HttpServer(port);
             ConfigureSessionCleanup(server);
             server.AddWebSocketService<MinecraftSocket>("/modsocket");
-            server.AddWebSocketService<VpsSocket>("/instances");
             server.Log.Level = WebSocketSharp.LogLevel.Debug;
             server.Log.Output = (data, s) => Console.WriteLine(data);
-            server.OnGet += async (s, e) =>
+            server.OnGet += (s, e) =>
             {
-                try
-                {
-                    if (e.Request.Url.AbsolutePath.StartsWith("/instances/log"))
-                    {
-                        await HandleLogRequest(e);
-                        return;
-                    }
-                }
-                catch (CoflnetException ex)
-                {
-                    e.Response.StatusCode = 400;
-                    e.Response.ContentType = "text/plain";
-                    e.Response.ContentEncoding = Encoding.UTF8;
-                    var response = Encoding.UTF8.GetBytes(ex.Message);
-                    e.Response.ContentLength64 = response.Length;
-                    e.Response.Close(response, true);
-                    return;
-                }
                 e.Response.StatusCode = 201;
+                return Task.CompletedTask;
             };
             server.Start();
             System.Threading.ThreadPool.SetMinThreads(10, 10);
@@ -79,26 +58,6 @@ namespace Coflnet.Sky.ModCommands.MC
         {
             server.WaitTime = TimeSpan.FromSeconds(10);
             server.KeepClean = true;
-        }
-
-        private static async Task HandleLogRequest(HttpRequestEventArgs e)
-        {
-            e.Response.StatusCode = 200;
-            e.Response.ContentType = "text/plain";
-            e.Response.ContentEncoding = System.Text.Encoding.UTF8;
-            var manager = DiHandler.GetService<VpsInstanceManager>();
-            var timeStamp = e.Request.QueryString["timestamp"]?.ToString() ?? throw new CoflnetException("missing_query", "missing timestamp query");
-            var user = e.Request.QueryString["user"]?.ToString();
-            var token = e.Request.QueryString["token"];
-            var logContent = await manager.GetLog(token, long.Parse(timeStamp), user);
-            var response = Encoding.UTF8.GetBytes(logContent);
-
-            // Add headers for file download
-            e.Response.Headers.Add("Content-Disposition", "attachment; filename=instance.log");
-
-            e.Response.ContentLength64 = response.Length;
-            Console.WriteLine($"Sending log file download of {response.Length} bytes");
-            e.Response.Close(response, true);
         }
 
         public static IHostBuilder CreateHostBuilder(string[] args) =>
