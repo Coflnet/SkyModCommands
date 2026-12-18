@@ -31,6 +31,9 @@ public static class ModUserMessageHandler
                         break;
                     ForwardDisplay(socket, msg.Display);
                     break;
+                case "lowballFeedback":
+                    LowballFeedback.TryPrompt(socket, msg.MinecraftUuid, msg.Display, DateTime.UtcNow);
+                    break;
                 case ModUserChannel.FocusChangedKind:
                     if (msg.Revision != null)
                         GuideSession.OnFocusChanged(socket, msg.Revision.Value);

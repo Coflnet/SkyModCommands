@@ -28,6 +28,12 @@ public class LowballCommand : ItemSelectCommand<LowballCommand>
     public override async Task Execute(MinecraftSocket socket, string arguments)
     {
         var args = arguments.Trim('"').Split(' ');
+        if (args[0] == "feedback")
+        {
+            if (args.Length != 3 || !LowballFeedback.TryAnswer(socket, args[1], args[2], DateTime.UtcNow))
+                socket.Dialog(db => db.MsgLine("§7Choose an option on an active lowball feedback prompt."));
+            return;
+        }
         var service = socket.GetService<LowballSerivce>();
         var offerService = socket.GetService<Coflnet.Sky.ModCommands.Services.LowballOfferService>();
         if (args.Length == 2 && args[0] == "remove")

@@ -52,6 +52,8 @@ namespace Coflnet.Sky.Commands.MC
         public bool LbinWarningSent { get; internal set; }
 
         public bool VerifiedMc;
+        [JsonIgnore]
+        internal LowballFeedback? LowballFeedback;
         /// <summary>Advisor display state of this session, created on first use</summary>
         [JsonIgnore]
         public GuideSession? Guide;
