@@ -29,14 +29,15 @@ public class ShareItemCommand : ItemSelectCommand<ShareItemCommand>
 
     protected override async Task SelectedItem(MinecraftSocket socket, string targetPlayer, Item item)
     {
+        var sender = await VerifiedModAccount.RequireCurrentPlayer(socket, VerifiedModAccount.GetSignedInUserId(socket));
         Activity.Current?.Log($"Sending item {item.ItemName} to {targetPlayer}\nJSON {JsonConvert.SerializeObject(item)}");
-        socket.Dialog(db => db.MsgLine($"Sent {item.ItemName} to {targetPlayer}", null, item.Description).CoflCommand<ShareItemCommand>($"\"{targetPlayer}\"", targetPlayer, "send another item"));
         await socket.GetService<ChatService>().SendToChannel("dm-" + targetPlayer.ToLower(), new()
         {
             Prefix = "§7[§6§lDM§7]§r",
             Message = $"sent you an item to look at \n 物{JsonConvert.SerializeObject(item)}物",
             Name = socket.SessionInfo.McName,
-            Uuid = socket.SessionInfo.McUuid
+            Uuid = sender
         });
+        socket.Dialog(db => db.MsgLine($"Sent {item.ItemName} to {targetPlayer}", null, item.Description).CoflCommand<ShareItemCommand>($"\"{targetPlayer}\"", targetPlayer, "send another item"));
     }
 }

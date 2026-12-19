@@ -18,82 +18,64 @@ namespace Coflnet.Sky.Commands.MC
 
         public override async Task Execute(MinecraftSocket socket, string arguments)
         {
-            var args = JsonConvert.DeserializeObject<string>(arguments);
-            
-            if (string.IsNullOrEmpty(socket.SessionInfo?.McUuid))
+            var action = JsonConvert.DeserializeObject<string>(arguments)?.ToLowerInvariant();
+            if (action is not (null or "" or "generate" or "create" or "new" or "list" or "show"))
             {
-                socket.SendMessage($"{COFLNET}{McColorCodes.RED}You must be logged in to generate an API key.");
+                ShowHelp(socket);
+                return;
+            }
+
+            var userId = VerifiedModAccount.GetSignedInUserId(socket);
+            if (userId == null)
+            {
+                await socket.SendLoginPrompt();
+                socket.SendMessage($"{COFLNET}{McColorCodes.RED}You must be logged in to manage API keys.");
                 return;
             }
 
             try
             {
                 var apiKeyService = socket.GetService<ApiKeyService>();
-                
-                switch (args?.ToLower())
+                switch (action)
                 {
                     case "":
                     case null:
-                        await GenerateIfNoneExisting(socket, apiKeyService);
+                        await GenerateIfNoneExisting(socket, apiKeyService, userId);
                         break;
                     case "generate":
                     case "create":
                     case "new":
-                        await GenerateNewApiKey(socket, apiKeyService);
+                        await GenerateNewApiKey(socket, apiKeyService, userId);
                         break;
-                    
                     case "list":
                     case "show":
-                        await ShowUserApiKeys(socket, apiKeyService);
-                        break;
-                    
-                    case "help":
-                    default:
-                        ShowHelp(socket);
+                        await ShowUserApiKeys(socket, apiKeyService, userId);
                         break;
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not CoflnetException)
             {
                 socket.SendMessage($"{COFLNET}{McColorCodes.RED}An error occurred while processing your API key request.");
                 dev.Logger.Instance.Error(ex, "ApiCommand execution failed");
             }
         }
 
-        private async Task GenerateIfNoneExisting(MinecraftSocket socket, ApiKeyService apiKeyService)
+        private async Task GenerateIfNoneExisting(MinecraftSocket socket, ApiKeyService apiKeyService, string userId)
         {
-            var sessionLifecycle = socket.sessionLifesycle;
-
-            if (sessionLifecycle?.UserId?.Value == null)
+            var userKeys = await apiKeyService.GetUserApiKeys(userId);
+            if (userKeys.Any(k => k.IsActive))
             {
-                await socket.SendLoginPrompt();
-                socket.SendMessage($"{COFLNET}{McColorCodes.RED}You must be logged in to generate an API key.");
+                await ShowUserApiKeys(socket, apiKeyService, userId);
                 return;
             }
 
-            var userKeys = await apiKeyService.GetUserApiKeys(sessionLifecycle.UserId.Value);
-            var activeKeys = userKeys.Where(k => k.IsActive).ToList();
-
-            if (activeKeys.Any())
-            {
-                await ShowUserApiKeys(socket, apiKeyService);
-                return;
-            }
-
-            await GenerateNewApiKey(socket, apiKeyService);
+            await GenerateNewApiKey(socket, apiKeyService, userId);
         }
 
-        private async Task GenerateNewApiKey(MinecraftSocket socket, ApiKeyService apiKeyService)
+        private async Task GenerateNewApiKey(MinecraftSocket socket, ApiKeyService apiKeyService, string userId)
         {
             var sessionInfo = socket.SessionInfo;
-            var sessionLifecycle = socket.sessionLifesycle;
-
-            if (sessionLifecycle?.UserId?.Value == null)
-            {
-                await socket.SendLoginPrompt();
-                socket.SendMessage($"{COFLNET}{McColorCodes.RED}You must be logged in to generate an API key.");
-                return;
-            }
+            var minecraftUuid = await VerifiedModAccount.RequireCurrentPlayer(socket, userId);
 
             if (IsOutdated(socket.Version))
             {
@@ -116,8 +98,8 @@ namespace Coflnet.Sky.Commands.MC
             try
             {
                 var apiKey = await apiKeyService.GenerateApiKey(
-                    sessionLifecycle.UserId.Value,
-                    sessionInfo.McUuid,
+                    userId,
+                    minecraftUuid,
                     sessionInfo.ProfileId,
                     sessionInfo.McName ?? "Unknown"
                 );
@@ -128,7 +110,7 @@ namespace Coflnet.Sky.Commands.MC
                     .MsgLine($"{McColorCodes.YELLOW}{apiKey}", $"copy:{apiKey}", "Click to copy API key")
                     .MsgLine("")
                     .MsgLine($"{McColorCodes.GRAY}Key details:")
-                    .MsgLine($"{McColorCodes.AQUA}Minecraft UUID: {McColorCodes.WHITE}{sessionInfo.McUuid}")
+                    .MsgLine($"{McColorCodes.AQUA}Minecraft UUID: {McColorCodes.WHITE}{minecraftUuid}")
                     .MsgLine($"{McColorCodes.AQUA}Stored profile id")
                     .MsgLine($"{McColorCodes.AQUA}Minecraft Name: {McColorCodes.WHITE}{sessionInfo.McName}")
                     .MsgLine("")
@@ -152,18 +134,11 @@ namespace Coflnet.Sky.Commands.MC
             return Version.TryParse(numericPart, out var clientVersion) && clientVersion < new Version(1, 7, 3);
         }
 
-        private async Task ShowUserApiKeys(MinecraftSocket socket, ApiKeyService apiKeyService)
+        private async Task ShowUserApiKeys(MinecraftSocket socket, ApiKeyService apiKeyService, string userId)
         {
             try
             {
-                var sessionLifecycle = socket.sessionLifesycle;
-                if (sessionLifecycle?.UserId?.Value == null)
-                {
-                    socket.SendMessage($"{COFLNET}{McColorCodes.RED}You must be logged in to view API keys.");
-                    return;
-                }
-
-                var userKeys = await apiKeyService.GetUserApiKeys(sessionLifecycle.UserId.Value);
+                var userKeys = await apiKeyService.GetUserApiKeys(userId);
                 var activeKeys = userKeys.Where(k => k.IsActive).ToList();
 
                 if (!activeKeys.Any())
