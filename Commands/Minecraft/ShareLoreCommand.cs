@@ -28,15 +28,14 @@ public class ShareLoreCommand : McCommand
 
     protected async Task SendTo(MinecraftSocket socket, string targetPlayer)
     {
-        if (socket.sessionLifesycle == null)
-            throw new NoLoginException();
+        var sender = await VerifiedModAccount.RequireCurrentPlayer(socket, VerifiedModAccount.GetSignedInUserId(socket));
         var loreSettings = await socket.sessionLifesycle.GetDescriptionSetting();
         await socket.GetService<ChatService>().SendToChannel("dm-" + targetPlayer.ToLower(), new()
         {
             Prefix = "§7[§6§lDM§7]§r",
             Message = $"sent you lore settings \n 傳{JsonConvert.SerializeObject(loreSettings)}傳",
             Name = socket.SessionInfo.McName,
-            Uuid = socket.SessionInfo.McUuid
+            Uuid = sender
         });
         socket.Dialog(db => db.MsgLine($"Sent lore settings to {targetPlayer}", null));
     }

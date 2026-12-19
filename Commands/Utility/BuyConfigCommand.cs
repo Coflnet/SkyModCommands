@@ -19,6 +19,7 @@ public class BuyConfigCommand : ArgumentsCommand
     public const string SellerDetails = "Coflnet GmbH, Hüttenweg 14, 94556 Neuschönau, Germany";
 
     private const string PurchaseProduct = "config-purchase";
+    private const string ConfigUnavailable = "This config is unavailable.";
     internal const int UpdateTermYears = 5;
     internal const int UpdateExtensionYears = 2;
     protected override string Usage =>
@@ -47,15 +48,25 @@ public class BuyConfigCommand : ArgumentsCommand
     {
         var seller = args["sellerIgn"];
         var name = args["configName"];
-        using var configs = await SelfUpdatingValue<OwnedConfigs>.Create(socket.UserId, "owned_configs", () => new());
+        var buyerUserId = socket.UserId;
+        string sellerUserId;
+        try
+        {
+            sellerUserId = await GetUserIdFromMcName(socket, seller);
+        }
+        catch (CoflnetException e) when (e.Slug is "not_found" or "name_retrieve")
+        {
+            socket.SendMessage(ConfigUnavailable);
+            return;
+        }
         var key = SellConfigCommand.GetKeyFromname(name);
-        var sellerUserId = await GetUserIdFromMcName(socket, seller);
         using var toBebought = await SelfUpdatingValue<ConfigContainer>.Create(sellerUserId, key, () => null);
         if (toBebought.Value == null)
         {
-            socket.SendMessage("The config doesn't exist.");
+            socket.SendMessage(ConfigUnavailable);
             return;
         }
+        using var configs = await SelfUpdatingValue<OwnedConfigs>.Create(buyerUserId, "owned_configs", () => new());
         var owned = configs.Value.Configs.FirstOrDefault(
             c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)
                 && c.OwnerId == sellerUserId
@@ -107,8 +118,7 @@ public class BuyConfigCommand : ArgumentsCommand
                 resumablePurchase = null;
             if (resumablePurchase == null)
             {
-                socket.SendMessage(
-                    "This config is delisted and unavailable for new acquisitions.");
+                socket.SendMessage(ConfigUnavailable);
                 return;
             }
         }

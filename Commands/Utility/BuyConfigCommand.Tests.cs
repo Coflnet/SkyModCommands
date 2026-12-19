@@ -1,3 +1,4 @@
+using Coflnet.Sky.Core;
 using System.Threading.Tasks;
 using Moq;
 using NUnit.Framework;
@@ -46,6 +47,28 @@ public class BuyConfigCommandTests
         {
             Assert.That(withoutUuid, Is.EqualTo("7106"));
             Assert.That(unknownName, Is.EqualTo("7106"));
+        });
+    }
+    [TestCase("not_found")]
+    [TestCase("name_retrieve")]
+    public async Task UnknownSellerGetsThePublicUnavailableReply(string error)
+    {
+        var socket = new Mock<IMinecraftSocket>(MockBehavior.Strict);
+        socket.SetupGet(s => s.UserId).Returns("5");
+        socket.Setup(s => s.GetPlayerUuid("SyntheticSeller", false)).ThrowsAsync(new CoflnetException(error, "lookup detail"));
+        socket.Setup(s => s.SendMessage("This config is unavailable.", null, null));
+
+        await new TestBuyConfigCommand().Run(socket.Object);
+
+        socket.Verify(s => s.SendMessage("This config is unavailable.", null, null), Times.Once);
+    }
+
+    private sealed class TestBuyConfigCommand : BuyConfigCommand
+    {
+        public Task Run(IMinecraftSocket socket) => Execute(socket, new Arguments
+        {
+            ["sellerIgn"] = "SyntheticSeller",
+            ["configName"] = "SyntheticConfig"
         });
     }
 }
