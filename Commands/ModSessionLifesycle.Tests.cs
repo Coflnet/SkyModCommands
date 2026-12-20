@@ -87,6 +87,31 @@ public class ModSessionLifesycleTests
         Assert.That(action, Is.EqualTo(ModSessionLifesycle.RegionRoutingAction.ShowUnsupportedUsReconnect));
     }
 
+    // routing also runs on silent reconnects, so it must do nothing when already on the right server
+    [TestCase("us", "us-proxy", true, "None")]
+    [TestCase("eu", "", true, "None")]
+    [TestCase("eu", "", false, "None")]
+    [TestCase("us", "", false, "None")]
+    [TestCase("us", "", true, "RedirectToUs")]
+    [TestCase("eu", "us-proxy", true, "RedirectToEu")]
+    public void DetermineRegionRoutingAction_OnlyRedirectsFromTheWrongServer(
+        string storedRegion,
+        string connectionType,
+        bool hasPremiumPlus,
+        string expected)
+    {
+        var info = new AccountInfo() { Region = storedRegion };
+
+        var action = ModSessionLifesycle.DetermineRegionRoutingAction(
+            info,
+            connectionType,
+            hasPremiumPlus,
+            supportsRegionReconnect: true,
+            isDevMode: false);
+
+        Assert.That(action.ToString(), Is.EqualTo(expected));
+    }
+
     [TestCase("sky-mod.coflnet.com", "sky-commands.coflnet.com")]
     [TestCase("SKY-MOD.COFLNET.COM", "sky-commands.coflnet.com")]
     [TestCase("sky-commands.coflnet.com", "sky-commands.coflnet.com")]
