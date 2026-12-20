@@ -669,7 +669,9 @@ public class OptimizeCommandTests
         {
             ActiveTask = task,
             ActiveTaskAlternatives = [new() { Kind = "active_task", Id = "active_task:Wheat", Title = "Farm Wheat",
-                RequiredItems = [new() { Name = "Wheat Hoe", Owned = false }] }],
+                RequiredItems = [new() { Name = "Wheat Hoe", Owned = false }] },
+                new() { Kind = "active_task", Id = "active_task:Fishing", Title = "Fish",
+                    Steps = [new() { Purchase = new() { Amount = 2 } }] }],
             Checklist = [new() { Kind = "bank", Id = "bank:deposit", Title = "Deposit coins", DueAt = at.AddHours(16).AddMinutes(40) },
                 new() { Kind = "forge", Id = "forge:collect", Title = "Collect the Forge", DueAt = at.AddMinutes(-1) }]
         };
@@ -680,7 +682,8 @@ public class OptimizeCommandTests
         parts.Single(p => p.text.Contains("Collect the Forge")).text.Should().NotContain("Due");
         parts.Single(p => p.text.Contains(task.Title)).text.Should().Contain("Waiting for Bazaar order")
             .And.NotContain("12:03").And.Contain("Until Dec 4 12:20 UTC").And.Contain("Progression unverified").And.Contain("Required gear unverified");
-        parts.Single(p => p.text.Contains("Farm Wheat")).text.Should().Contain("Gear cost unknown");
+        parts.Single(p => p.text.Contains("Farm Wheat")).text.Should().Contain("Upfront cost unknown");
+        parts.Single(p => p.text.Contains("Fish")).text.Should().Contain("Upfront cost unknown");
         var steps = OptimizePlanView.BuildSteps(DialogBuilder.New, task).Build();
         steps.Should().ContainSingle(p => p.text.Contains("Check that you have") && p.text.Contains("Mithril Drill") && p.onClick == null);
         steps.Should().NotContain(p => p.text.Contains("Miner's Helmet"));

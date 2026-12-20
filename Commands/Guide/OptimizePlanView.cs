@@ -181,8 +181,9 @@ public static class OptimizePlanView
                 text.Append(" §8· §eProgression unverified");
             if (item.RequiredItems?.Any(i => i.Owned == null) == true)
                 text.Append(" §8· §eRequired gear unverified");
-            else if (item.Value?.UpfrontCost == null && item.RequiredItems?.Any(i => i.Owned == false) == true)
-                text.Append(" §8· §eGear cost unknown");
+            else if (item.Value?.UpfrontCost == null && (item.RequiredItems?.Any(i => i.Owned == false) == true
+                || item.Steps?.Any(s => s.Status != "done" && s.Purchase?.Amount > 0) == true))
+                text.Append(" §8· §eUpfront cost unknown");
         }
         return text.ToString();
     }
