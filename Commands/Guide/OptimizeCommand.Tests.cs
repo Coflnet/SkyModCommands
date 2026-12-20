@@ -655,6 +655,79 @@ public class OptimizeCommandTests
         parts.Select(p => p.onClick).Should().Contain(new[] { "/cofl op undo forge forge:collect", "/cofl op enable composter" });
     }
 
+    [Test]
+    public void PlanViewMarksUpcomingAdviceAndUnverifiedActiveTaskRequirements()
+    {
+        var at = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
+        var task = Mining();
+        task.Requirements = [new() { Label = "Mining 20", Hard = true, Met = null }];
+        task.RequiredItems = [new() { Name = "Mithril Drill", Owned = null }, new() { Name = "Miner's Helmet", Owned = true }];
+        task.DueAt = at.AddMinutes(3);
+        task.ExpiresAt = at.AddMinutes(20);
+        task.LiveStatus = "Waiting for your buy order: 64 of 64 Moondew still to fill";
+        var plan = new RecommendationPlan
+        {
+            ActiveTask = task,
+            ActiveTaskAlternatives = [new() { Kind = "active_task", Id = "active_task:Wheat", Title = "Farm Wheat",
+                RequiredItems = [new() { Name = "Wheat Hoe", Owned = false }] }],
+            Checklist = [new() { Kind = "bank", Id = "bank:deposit", Title = "Deposit coins", DueAt = at.AddHours(16).AddMinutes(40) },
+                new() { Kind = "forge", Id = "forge:collect", Title = "Collect the Forge", DueAt = at.AddMinutes(-1) }]
+        };
+
+        var parts = OptimizePlanView.BuildPlan(DialogBuilder.New, plan, socket.FormatPrice, now: at).Build();
+
+        parts.Single(p => p.text.Contains("Deposit coins")).text.Should().Contain("Due Dec 5 04:40 UTC");
+        parts.Single(p => p.text.Contains("Collect the Forge")).text.Should().NotContain("Due");
+        parts.Single(p => p.text.Contains(task.Title)).text.Should().Contain("Waiting for Bazaar order")
+            .And.NotContain("12:03").And.Contain("Until Dec 4 12:20 UTC").And.Contain("Progression unverified").And.Contain("Required gear unverified");
+        parts.Single(p => p.text.Contains("Farm Wheat")).text.Should().Contain("Gear cost unknown");
+        var steps = OptimizePlanView.BuildSteps(DialogBuilder.New, task).Build();
+        steps.Should().ContainSingle(p => p.text.Contains("Check that you have") && p.text.Contains("Mithril Drill") && p.onClick == null);
+        steps.Should().NotContain(p => p.text.Contains("Miner's Helmet"));
+        task.LiveStatus = "In progress, 2M/h expected";
+        OptimizePlanView.BuildSteps(DialogBuilder.New, task).Build().Should().NotContain(p => p.text.Contains("Check that you have"));
+    }
+
+    [Test]
+    public void RefinedChecklistDistinguishesHiddenAndTruncatedItemsFromWithdrawals()
+    {
+        var items = Enumerable.Range(1, OptimizePlanView.MaxLinesPerSection)
+            .Select(i => new Recommendation { Kind = "forge", Id = $"forge:{i}", Title = $"Forge slot {i}" }).ToList();
+        var hidden = new Recommendation { Kind = "kat", Id = "kat:start", Title = "Start a Kat pet upgrade" };
+        var initial = new RecommendationPlan { Checklist = [hidden, .. items] };
+        var newItem = new Recommendation { Kind = "bank", Id = "bank:deposit", Title = "Deposit coins" };
+        var refined = new RecommendationPlan
+        {
+            Checklist = [newItem, .. items.Skip(1), items[0]],
+            Suppressed = [new() { Kind = hidden.Kind, ItemId = hidden.Id, Title = hidden.Title, Reason = "snoozed" }]
+        };
+
+        var parts = OptimizePlanView.BuildRefined(DialogBuilder.New, refined, initial, socket.FormatPrice).Build();
+        var text = string.Concat(parts.Select(p => p.text));
+
+        text.Should().Contain("Updated checklist").And.Contain(newItem.Title).And.Contain("Showing 10 of 11 checklist items")
+            .And.Contain("Hidden (1)").And.NotContain("No longer on your checklist");
+        parts.Should().ContainSingle(p => p.text.Contains(hidden.Title));
+        parts.Should().Contain(p => p.onClick == "/cofl op undo kat kat:start");
+    }
+
+    [Test]
+    public void RefinedChecklistDoesNotRepeatWaitingItemsWhenOnlyTheRecheckTimeChanges()
+    {
+        var at = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
+        RecommendationPlan WaitingAt(DateTime due) => new()
+        {
+            Checklist = [new() { Kind = "kat", Id = "kat:start", Title = "Start a Kat pet upgrade", DueAt = due,
+                LiveStatus = "Waiting for your buy order: 64 of 64 Moondew still to fill" }]
+        };
+        var initial = WaitingAt(at.AddMinutes(2));
+        var refined = WaitingAt(at.AddMinutes(3));
+
+        var parts = OptimizePlanView.BuildRefined(DialogBuilder.New, refined, initial, socket.FormatPrice, now: at).Build();
+
+        parts.Should().NotContain(p => p.text.Contains("checklist") || p.text.Contains("Kat pet upgrade"));
+    }
+
     [TestCase("failed")]
     [TestCase("timeout")]
     [TestCase("skipped")]
@@ -1204,6 +1277,10 @@ public class OptimizeCommandTests
             ActiveTaskAlternatives = [new() { Kind = "active_task", Id = "active_task:Wheat", Title = "Farm Wheat" }]
         };
         var initial = PendingPlan();
+        initial.Checklist.Add(new() { Kind = "kat", Id = "kat:start", Title = "Start a Kat pet upgrade" });
+        initial.Checklist.Add(new() { Kind = "bank", Id = "bank:deposit", Title = "Deposit 1M coins" });
+        refined.Checklist = [initial.Checklist[0], new() { Kind = "bank", Id = "bank:deposit", Title = "Deposit 2M coins" },
+            new() { Kind = "forge", Id = "forge:collect", Title = "Collect the Forge" }];
         initial.Scans = [new() { Kind = "minion", Id = "minion:scan", Title = "Check your minions" }];
         refined.Scans = [initial.Scans[0], new() { Kind = "upgrade_stat", Id = "upgrade_stat:scan", Title = "Open your stats" }];
         refined.Suppressed = [new() { Kind = "active_task", ItemId = "active_task:Fish", Title = "Fish", Reason = "snoozed" }];
@@ -1212,11 +1289,15 @@ public class OptimizeCommandTests
         await Run("");
 
         var first = socket.DialogText(0);
-        first.Should().Contain("Kat is done").And.Contain(OptimizePlanView.CalculatingText);
+        first.Should().Contain("Kat is done").And.Contain("Start a Kat pet upgrade").And.Contain("Deposit 1M coins")
+            .And.Contain(OptimizePlanView.CalculatingText);
         await WaitFor(() => socket.DialogCount == 2);
         socket.DialogText(1).Should().Contain("Open your stats").And.NotContain("Check your minions");
         socket.AllParts.Should().Contain(p => p.onClick == "/cofl op undo active_task active_task:Fish");
         socket.DialogText(1).Should().Contain("Mine Mithril").And.Contain("Other active tasks").And.Contain("Farm Wheat");
+        socket.DialogText(1).Should().Contain("Updated checklist").And.Contain("Deposit 2M coins").And.Contain("Collect the Forge")
+            .And.Contain("No longer on your checklist: §fStart a Kat pet upgrade").And.NotContain("Deposit 1M coins");
+        socket.AllParts.Should().ContainSingle(p => p.onClick == "/cofl op focus kat kat:start");
     }
 
     [Test]
