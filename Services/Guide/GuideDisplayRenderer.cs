@@ -240,7 +240,7 @@ public static class GuideDisplayRenderer
             text.Append($" §a{value}");
         var range = RangeText(recommendation?.Value);
         if (recommendation?.Type == "active_task" && recommendation.Value?.UpfrontCost is > 0)
-            text.Append($" §8· §e~{formatPrice(recommendation.Value.UpfrontCost.Value)} gear");
+            text.Append($" §8· §e~{formatPrice(recommendation.Value.UpfrontCost.Value)} upfront");
         if (range != null)
             text.Append($" §8· §b{range}");
         return text.Append(warning).ToString();

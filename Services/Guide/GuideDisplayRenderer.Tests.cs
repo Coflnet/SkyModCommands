@@ -185,10 +185,10 @@ public class GuideDisplayRendererTests
     }
 
     [Test]
-    public void ShowMissingGearCostAndPassiveInvestmentPayback()
+    public void ShowActiveUpfrontCostAndPassiveInvestmentPayback()
     {
         var task = new Recommendation { Type = "active_task", Value = new() { CoinsPerHour = 2000, UpfrontCost = 5000 } };
-        GuideDisplayRenderer.ValueSegment(task, Format).Should().Contain("+2,000/h").And.Contain("~5,000 gear");
+        GuideDisplayRenderer.ValueSegment(task, Format).Should().Contain("+2,000/h").And.Contain("~5,000 upfront");
         task.Affordable = false;
         Render(Snapshot(task)).Lines[0].Text.Should().Contain("not affordable yet");
         var minion = new Recommendation { Kind = "minion_setup", Type = "investment", Value = new() { RateBasis = "wall_hour", CoinsPerHour = 1000, PaybackHours = 72 } };
