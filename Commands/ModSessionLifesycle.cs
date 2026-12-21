@@ -19,6 +19,7 @@ using Coflnet.Sky.ModCommands.Tutorials;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using RestSharp;
 using WebSocketSharp;
@@ -1012,6 +1013,14 @@ namespace Coflnet.Sky.Commands.MC
                 SubSessionToEventsFor(uuid, MayReceive);
         }
 
+        internal static string EventHover(object data, string link)
+        {
+            if (data is JObject obj && obj["hover"] is JValue { Type: JTokenType.String, Value: string hover }
+                && !string.IsNullOrWhiteSpace(hover))
+                return hover;
+            return string.IsNullOrEmpty(link) ? "Has no clickable link" : $"Will click on\n{link}";
+        }
+
         private void SubSessionToEventsFor(string val, Func<Task<bool>> mayReceive = null)
         {
             Console.WriteLine("subbing to events for" + val + " from " + SessionInfo.McName);
@@ -1042,7 +1051,7 @@ namespace Coflnet.Sky.Commands.MC
                     if (socket.Settings.ModSettings.PlaySoundOnOutbid)
                         socket.ModAdapter.SendSound("entity.experience_orb.pickup", 1);
                 }
-                SendMessage(COFLNET + onchange.Message, onchange.Link, string.IsNullOrEmpty(onchange.Link) ? "Has no clickable link" : $"Will click on\n{onchange.Link}");
+                SendMessage(COFLNET + onchange.Message, onchange.Link, EventHover(onchange.Data, onchange.Link));
             }, mayReceive);
             if (mayReceive == null)
                 Interlocked.Exchange(ref SessionInfo.EventBrokerUserSub, targetSub)?.Unsubscribe();
