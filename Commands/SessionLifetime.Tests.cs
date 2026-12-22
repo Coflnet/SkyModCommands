@@ -128,6 +128,119 @@ public class SessionLifetimeTests
     }
 
     [Test]
+    public async Task LoginOriginStaysRecordedLongAfterConnecting()
+    {
+        OverrideEmptySettings();
+        var now = TimeSpan.Zero;
+        var recordedAt = new List<TimeSpan>();
+        var waited = new TaskCompletionSource();
+        lifesycle.OnRecordLoginOrigin = () => recordedAt.Add(now);
+        lifesycle.LoginPromptDelay = (_, token) => Task.Delay(Timeout.Infinite, token);
+        lifesycle.LoginOriginDelay = (delay, token) =>
+        {
+            if (now >= TimeSpan.FromHours(4))
+            {
+                waited.TrySetResult();
+                return Task.Delay(Timeout.Infinite, token);
+            }
+            now += delay;
+            return Task.CompletedTask;
+        };
+
+        var setup = lifesycle.SetupConnectionSettings(StringId);
+        await waited.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        lifesycle.Dispose();
+        await IgnoreFailure(setup);
+
+        recordedAt[0].Should().Be(TimeSpan.Zero, "the first link is sent right after connecting");
+        recordedAt[^1].Should().BeGreaterThanOrEqualTo(TimeSpan.FromHours(4));
+        recordedAt.Zip(recordedAt.Skip(1), (a, b) => b - a).Max()
+            .Should().BeLessThan(TimeSpan.FromHours(1), "the recorded origin expires after an hour");
+    }
+
+    [Test]
+    public async Task LoginOriginIsOnlyRecordedWhileLoggedOut()
+    {
+        OverrideEmptySettings();
+        var records = 0;
+        var recordsWhileLoggedIn = 0;
+        var refreshes = 0;
+        var waited = new TaskCompletionSource();
+        lifesycle.OnRecordLoginOrigin = () => records++;
+        lifesycle.LoginPromptDelay = (_, token) => Task.Delay(Timeout.Infinite, token);
+        var setupDone = new TaskCompletionSource();
+        lifesycle.LoginOriginDelay = async (_, token) =>
+        {
+            await setupDone.Task; // setup assigns UserId as well
+            refreshes++;
+            if (refreshes == 1)
+                lifesycle.UserId = SelfUpdatingValue<string>.CreateNoUpdate("5");
+            if (refreshes == 2)
+            {
+                recordsWhileLoggedIn = records;
+                lifesycle.UserId = SelfUpdatingValue<string>.CreateNoUpdate((string)null);
+            }
+            if (refreshes < 3)
+                return;
+            waited.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        };
+
+        await IgnoreFailure(lifesycle.SetupConnectionSettings(StringId));
+        setupDone.SetResult();
+        await waited.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        lifesycle.Dispose();
+
+        recordsWhileLoggedIn.Should().Be(1, "a logged in session needs no origin");
+        records.Should().Be(2, "logging out without reconnecting has to record the origin again");
+    }
+
+    [Test]
+    public async Task LogoutRecordsLoginOriginWithoutWaitingForTheNextRefresh()
+    {
+        OverrideEmptySettings();
+        lifesycle.LoginPromptDelay = (_, token) => Task.Delay(Timeout.Infinite, token);
+        lifesycle.LoginOriginDelay = (_, token) => Task.Delay(Timeout.Infinite, token);
+        await IgnoreFailure(lifesycle.SetupConnectionSettings(StringId));
+        ReceiveUserId("5");
+        var recorded = new TaskCompletionSource();
+        lifesycle.OnRecordLoginOrigin = () => recorded.TrySetResult();
+
+        ReceiveUserId(null);
+
+        await recorded.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        lifesycle.Dispose();
+    }
+
+    /// <summary>Changes the user id the way the settings subscription does, which is internal to the shared library</summary>
+    private void ReceiveUserId(string userId) =>
+        typeof(SelfUpdatingValue<string>)
+            .GetMethod("Receive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Invoke(lifesycle.UserId, [int.MaxValue, userId]);
+
+    /// <summary>The rest of the setup needs services which are irrelevant here</summary>
+    private static async Task IgnoreFailure(Task task)
+    {
+        try
+        {
+            await task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception e)
+        {
+            NUnit.Framework.TestContext.Out.WriteLine("setup stopped with " + e.Message);
+        }
+    }
+
+    private static void OverrideEmptySettings()
+    {
+        var api = new Mock<ISettingsApi>();
+        api.Setup(a => a.GetSettingWithHttpInfoAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Settings.Client.Client.ApiResponse<string>(HttpStatusCode.NoContent, null));
+        DiHandler.OverrideService<SettingsService, SettingsService>(
+            new SettingsService(Mock.Of<IConfiguration>(), NullLogger<SettingsService>.Instance, api.Object));
+    }
+
+    [Test]
     public async Task DisposeWhileSubscribingToSettingsReleasesTheCreatedValues()
     {
         var gate = new TaskCompletionSource<Settings.Client.Client.ApiResponse<string>>();
@@ -160,6 +273,12 @@ public class SessionLifetimeTests
     private class ExposedLifecycle : ModSessionLifesycle
     {
         public ExposedLifecycle(MinecraftSocket socket) : base(socket) { }
+        public Action OnRecordLoginOrigin { get; set; }
         public Task SubscribeSettings(string userId) => SubToSettings(userId);
+        internal override Task RecordLoginOrigin(string stringId)
+        {
+            OnRecordLoginOrigin?.Invoke();
+            return Task.CompletedTask;
+        }
     }
 }

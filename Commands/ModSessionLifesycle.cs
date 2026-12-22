@@ -86,6 +86,12 @@ namespace Coflnet.Sky.Commands.MC
         internal static readonly TimeSpan LoginPromptMaxDuration = TimeSpan.FromHours(1);
         internal Func<TimeSpan, CancellationToken, Task> LoginPromptDelay { get; set; } = (delay, token) => Task.Delay(delay, token);
         private volatile bool loginPromptsStopped;
+        /// <summary>
+        /// Has to stay well below the expiry in <see cref="ModLoginOrigin.Record"/> so a failed refresh can be made up for
+        /// </summary>
+        internal static readonly TimeSpan LoginOriginRefreshInterval = TimeSpan.FromMinutes(10);
+        internal Func<TimeSpan, CancellationToken, Task> LoginOriginDelay { get; set; } = (delay, token) => Task.Delay(delay, token);
+        private string loginOriginIp;
 
         public TimeSpan CurrentDelay => DelayHandler?.CurrentDelay ?? MC.DelayHandler.DefaultDelay;
         public TimeSpan MacroDelay => DelayHandler?.MacroDelay ?? default;
@@ -204,9 +210,8 @@ namespace Coflnet.Sky.Commands.MC
             ReplaceValue(ref UserId, await SelfUpdatingValue<string>.Create(stringId, "userId"));
             if (AbortIfDisposed())
                 return;
-            if (UserId.Value == null)
-                await socket.TryAsyncTimes(async () => await ModLoginOrigin.Record(socket.GetService<SettingsService>().Con?.GetDatabase(),
-                    stringId, loginId, await socket.GetLoginOriginIp()), "recording mod login origin", 1);
+            await RefreshLoginOrigin(stringId);
+            _ = KeepLoginOriginRecorded(stringId);
             _ = socket.TryAsyncTimes(() => SendLoginPromptMessage(stringId), "login prompt");
             if (MinecraftSocket.IsDevMode)
             {
@@ -226,6 +231,8 @@ namespace Coflnet.Sky.Commands.MC
                 using var waitLogin = socket.CreateActivity("waitLogin", ConSpan);
                 waitLogin.Log(GetAuthLink(stringId));
                 UserId.OnChange += (newset) => Task.Run(async () => await SubToSettings(newset));
+                // OnChange runs before the value is replaced, a logout would still look logged in
+                UserId.AfterChange += _ => Task.Run(() => RefreshLoginOrigin(stringId));
                 await SetupSignedOutSettings(stringId);
                 await SubscribeToPlayerEvents();
             }
@@ -444,6 +451,40 @@ namespace Coflnet.Sky.Commands.MC
                     return;
                 socket.Dialog(d => d.MsgLine($"do {McColorCodes.AQUA}/cofl nologin{McColorCodes.RESET} to stop receiving this (or click this message)", "/cofl nologin"));
             }
+        }
+
+        /// <summary>
+        /// Login links stay valid for the whole connection, so the origin they are matched against must not expire before.
+        /// Keeps running while logged in because the user can log out without reconnecting.
+        /// </summary>
+        private async Task KeepLoginOriginRecorded(string stringId)
+        {
+            try
+            {
+                while (!IsReleased)
+                {
+                    await LoginOriginDelay(LoginOriginRefreshInterval, sessionCts.Token).ConfigureAwait(false);
+                    await RefreshLoginOrigin(stringId);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // session ended
+            }
+        }
+
+        private async Task RefreshLoginOrigin(string stringId)
+        {
+            if (IsLoggedIn() || IsReleased)
+                return;
+            await socket.TryAsyncTimes(() => RecordLoginOrigin(stringId), "recording mod login origin", 1);
+        }
+
+        internal virtual async Task RecordLoginOrigin(string stringId)
+        {
+            // the address of a connection can't change, its proxy may no longer be resolvable later on
+            loginOriginIp ??= await socket.GetLoginOriginIp();
+            await ModLoginOrigin.Record(socket.GetService<SettingsService>().Con?.GetDatabase(), stringId, loginId, loginOriginIp);
         }
 
         private bool IsLoggedIn() => UserId?.Value != null;
