@@ -213,6 +213,7 @@ namespace Coflnet.Sky.Commands.MC
             await RefreshLoginOrigin(stringId);
             _ = KeepLoginOriginRecorded(stringId);
             _ = socket.TryAsyncTimes(() => SendLoginPromptMessage(stringId), "login prompt");
+            _ = socket.TryAsyncTimes(() => new WinterSaleReminder(socket, TierManager.GetCurrentCached).Run(SessionToken), "winter sale reminder", 1);
             if (MinecraftSocket.IsDevMode)
             {
                 SendMessage(COFLNET + "You are in dev mode, login link would be " + GetAuthLink(stringId));
@@ -1665,24 +1666,6 @@ namespace Coflnet.Sky.Commands.MC
                     socket.Dialog(di => di
                         .Msg($"You are using your {userTier} on a the account with the name {McColorCodes.AQUA}{name}",
                             "/cofl licenses default " + SessionInfo.McName, "Click to change use it on this account"));
-                }
-                if (DateTime.UtcNow < new DateTime(2025, 12, 28))
-                {
-                    _ = socket.TryAsyncTimes(async () =>
-                    {
-                        await Task.Delay(TimeSpan.FromMinutes(2));
-                        socket.SendSound("note.pling", 1);
-                        await Task.Delay(TimeSpan.FromMilliseconds(500));
-                        socket.SendSound("note.pling", 1);
-                        await Task.Delay(TimeSpan.FromMilliseconds(500));
-                        socket.SendSound("note.pling", 1);
-                        await Task.Delay(TimeSpan.FromMilliseconds(500));
-                        socket.Dialog(db => db.Msg(
-                            $"{McColorCodes.GOLD}Holiday Special!{McColorCodes.RESET} Get {McColorCodes.AQUA}25% OFF{McColorCodes.RESET} all subscriptions\n" +
-                            $"{McColorCodes.YELLOW}Click here to upgrade and support the mod development!",
-                            "https://sky.coflnet.com/premium?code=CHRISTMAS25",
-                            "Open the purchase website"));
-                    }, "holiday special prompt", 1);
                 }
             }
             if (socket.IsClosed)
