@@ -13,7 +13,7 @@ namespace Coflnet.Sky.ModCommands.Tests;
 public class WinterSaleReminderTests
 {
     private static readonly DateTime DuringSale = new(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc);
-    private const string SaleUrl = "https://sky.coflnet.com/premium?code=winter";
+    private const string SaleUrl = "https://sky.coflnet.com/premium?code=winter&mtm_campaign=winter-sale-mod";
     private Mock<IMinecraftSocket> socket;
     private List<(string Text, string Url)> sent;
     private List<TimeSpan> delays;

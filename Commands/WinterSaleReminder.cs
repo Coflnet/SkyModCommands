@@ -13,7 +13,8 @@ namespace Coflnet.Sky.Commands.MC;
 /// </summary>
 public class WinterSaleReminder
 {
-    internal const string SaleUrl = "https://sky.coflnet.com/premium?code=winter";
+    /// <summary>The campaign makes visits from this message recognisable in Matomo</summary>
+    internal const string SaleUrl = "https://sky.coflnet.com/premium?code=winter&mtm_campaign=winter-sale-mod";
     /// <summary>The message is shown up to and including January 5th (UTC)</summary>
     internal static readonly DateTime EndsAt = new(2027, 1, 6, 0, 0, 0, DateTimeKind.Utc);
     internal static readonly TimeSpan MinDelay = TimeSpan.FromMinutes(5);
