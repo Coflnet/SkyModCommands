@@ -1244,7 +1244,8 @@ namespace Coflnet.Sky.Commands.MC
                     var backups = await BackupCommand.GetBackupList(socket);
                     var name = "Before last import";
                     backups.RemoveAll(b => b.Name == name);
-                    backups.Add(new BackupEntry() { Name = name, settings = current });
+                    var backup = await BackupCommand.WithoutPurchasedBase(socket.GetService<SettingsService>(), socket.UserId, current);
+                    backups.Add(new BackupEntry() { Name = name, settings = backup });
                     await BackupCommand.SaveBackupList(socket, backups);
 
                     if (AccountSettings.Value.LoadedConfig?.Name == null)

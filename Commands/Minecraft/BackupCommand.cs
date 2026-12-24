@@ -6,6 +6,7 @@ using Coflnet.Sky.Core;
 using Coflnet.Sky.ModCommands.Dialogs;
 using Coflnet.Sky.ModCommands.Models;
 using Coflnet.Sky.ModCommands.Services;
+using Newtonsoft.Json;
 
 namespace Coflnet.Sky.Commands.MC
 {
@@ -30,10 +31,27 @@ namespace Coflnet.Sky.Commands.MC
                 socket.SendMessage(
                     "The backup contains only your personal changes, not the Expert Config.");
             }
+            else
+                settings = await WithoutPurchasedBase(socket.GetService<SettingsService>(), socket.UserId, settings);
             return new CreationOption[]{new (){Element = new BackupEntry(){
                 Name = val,
                 settings = settings
             }}}.AsEnumerable();
+        }
+
+        /// <summary>
+        /// An own config can build on the config of somebody else, its entries must not end up in a backup
+        /// </summary>
+        internal static async Task<FlipSettings> WithoutPurchasedBase(SettingsService service, string userId, FlipSettings settings)
+        {
+            var owned = await service.GetCurrentValue(userId, "owned_configs", () => new OwnedConfigs());
+            var baseAccess = ExpertConfigRefundService.FindBaseAccess(owned, settings?.BasedConfig);
+            if (baseAccess == null || baseAccess.OwnerId == userId)
+                return settings;
+            var copy = JsonConvert.DeserializeObject<FlipSettings>(JsonConvert.SerializeObject(settings));
+            SellConfigCommand.RemoveBaseConfig(copy.WhiteList);
+            SellConfigCommand.RemoveBaseConfig(copy.BlackList);
+            return copy;
         }
 
         protected override string Format(BackupEntry elem)

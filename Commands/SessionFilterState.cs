@@ -133,7 +133,7 @@ public class SessionFilterState : IDisposable
                 socket.Dialog(db => db.MsgLine($"Your config: §6{newConfig.Name} §7v{loadedConfigMetadata.Version} §6updated to v{newConfig.Version}")
                     .MsgLine($"§7{newConfig.ChangeNotes} {diffSuffix}")
                     .If(() => AccountSettings?.Value?.AutoUpdateConfig ?? false, db => db.MsgLine("Loading the updated version automatically.").Msg("To toggle this run /cofl configs autoupdate").AsGray(),
-                    db => db.CoflCommand<UpdateCurrentConfigCommand>($"[click to load]", $"", "load new version\nWill override your current settings")));
+                    db => db.CoflCommand<UpdateCurrentConfigCommand>($"[click to load]", $"", "load new version\nKeeps the changes you made yourself")));
                 if (AccountSettings?.Value?.AutoUpdateConfig ?? false)
                 {
                     updateSpan.Log("auto updating config");
@@ -175,16 +175,22 @@ public class SessionFilterState : IDisposable
         };
     }
 
-    private void BaseConfigUpdate(ConfigContainer childConfig, ConfigContainer newBaseConfig)
+    internal void BaseConfigUpdate(ConfigContainer childConfig, ConfigContainer newBaseConfig)
     {
         var autoUpdate = lifesycle.AccountSettings.Value.AutoUpdateConfig;
+        var loaded = lifesycle.AccountSettings.Value.LoadedConfig;
+        // a license can select another config than the loaded one, that has to be loaded first
+        var isLoaded = loaded?.OwnerId == childConfig.OwnerId && childConfig.Name.Equals(loaded.Name, StringComparison.OrdinalIgnoreCase);
+        var (command, arguments, hover) = isLoaded
+            ? ("updatecurrentconfig", "", "Keeps the changes you made yourself")
+            : ("loadconfig", $"{childConfig.OwnerId} {childConfig.Name}", "Will override your current settings");
         lifesycle.socket.Dialog(db => db.MsgLine($"Your base config: §6{newBaseConfig.Name} §6updated to v{newBaseConfig.Version}")
                 .MsgLine($"§7{childConfig.ChangeNotes}")
                 .If(() => autoUpdate, db => db.MsgLine("Loading the updated version automatically.").Msg("To toggle this run /cofl configs autoupdate").AsGray(),
-                db => db.CoflCommand<LoadConfigCommand>($"[click to load]", $"{childConfig.OwnerId} {childConfig.Name}", "load new version\nWill override your current settings")));
+                db => db.Msg("[click to load]", $"/cofl {command} {arguments}", $"load new version\n{hover}")));
         if (autoUpdate)
         {
-            MinecraftSocket.Commands["loadconfig"].Execute(lifesycle.socket, childConfig.OwnerId + " " + childConfig.Name);
+            MinecraftSocket.Commands[command].Execute(lifesycle.socket, arguments);
         }
     }
 }

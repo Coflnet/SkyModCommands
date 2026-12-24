@@ -166,20 +166,22 @@ public sealed class ExpertConfigRefundService : BackgroundService
         return new(
             LoadConfigCommand.BuildManagedSettings(primary, baseConfig, userId),
             baseAccess);
+    }
 
-        static OwnedConfigs.OwnedConfig FindBaseAccess(
-            OwnedConfigs owned,
-            string reference)
-        {
-            var parts = reference?.Split(':');
-            if (parts?.Length != 2)
-                return null;
-            return owned.Configs.FirstOrDefault(config =>
-                config.Name.Equals(parts[1], StringComparison.OrdinalIgnoreCase)
-                && (config.OwnerId == parts[0]
-                    || config.OwnerName?.Equals(
-                        parts[0], StringComparison.OrdinalIgnoreCase) == true));
-        }
+    internal static OwnedConfigs.OwnedConfig FindBaseAccess(
+        OwnedConfigs owned,
+        string reference)
+    {
+        var parts = reference?.Split(':');
+        if (parts?.Length != 2)
+            return null;
+        var named = owned.Configs.Where(config =>
+            config.Name.Equals(parts[1], StringComparison.OrdinalIgnoreCase)).ToList();
+        return named.FirstOrDefault(config => config.OwnerId == parts[0]
+                || config.OwnerName?.Equals(
+                    parts[0], StringComparison.OrdinalIgnoreCase) == true)
+            // some purchases stored the id as name
+            ?? named.FirstOrDefault(config => config.OwnerName == config.OwnerId);
     }
 
     private sealed class TransactionDeserializer : IDeserializer<TransactionEvent>
