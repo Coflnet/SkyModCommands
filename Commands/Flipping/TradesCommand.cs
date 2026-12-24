@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Coflnet.Sky.Core;
 using Coflnet.Sky.PlayerState.Client.Api;
@@ -16,6 +17,7 @@ public class TradesCommand : McCommand
 {
     private const long CoinsId = 1000001;
     private const int MaxStoredItemLookups = 30;
+    internal static TimeSpan StoredItemTimeout { get; set; } = TimeSpan.FromSeconds(3);
     public override bool IsPublic => true;
 
     public override async Task Execute(MinecraftSocket socket, string arguments)
@@ -56,7 +58,8 @@ public class TradesCommand : McCommand
         var ids = itemIds.Distinct().ToList();
         var typeIds = ids.Where(id => id > 0 && id < CoinsId).ToHashSet();
         var storedIds = ids.Where(id => id > int.MaxValue).Take(MaxStoredItemLookups);
-        var stored = await Task.WhenAll(storedIds.Select(id => GetStoredItemName(socket, id)));
+        using var timeout = new CancellationTokenSource(StoredItemTimeout);
+        var stored = await Task.WhenAll(storedIds.Select(id => GetStoredItemName(socket, id, timeout.Token)));
         var names = await GetTypeNames(socket, typeIds);
         foreach (var (id, name) in stored.Where(s => !string.IsNullOrEmpty(s.name)))
         {
@@ -84,11 +87,11 @@ public class TradesCommand : McCommand
         }
     }
 
-    private static async Task<(long id, string name)> GetStoredItemName(MinecraftSocket socket, long id)
+    private static async Task<(long id, string name)> GetStoredItemName(MinecraftSocket socket, long id, CancellationToken cancel)
     {
         try
         {
-            var item = await socket.GetService<PlayerState.Client.Api.IItemsApi>().ApiItemsIdGetAsync(id);
+            var item = await socket.GetService<PlayerState.Client.Api.IItemsApi>().ApiItemsIdGetAsync(id, cancellationToken: cancel).WaitAsync(cancel);
             return (id, item?.ItemName);
         }
         catch (Exception e)

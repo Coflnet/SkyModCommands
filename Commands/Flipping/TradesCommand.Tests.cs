@@ -20,6 +20,7 @@ namespace Coflnet.Sky.Commands.MC;
 public class TradesCommandTests
 {
     private const long StoredId = 1_500_000_000_000_000;
+    private const long StalledId = StoredId + 2;
 
     [Test]
     public async Task ShowsItemNamesAmountsAndDays()
@@ -35,6 +36,24 @@ public class TradesCommandTests
         Assert.That(text, Does.Contain("§6Hyperion"));
         Assert.That(text.Split("an item").Length - 1, Is.EqualTo(2), "unknown type and failed lookup");
         Assert.That(text, Does.Contain("coins §71d 01:00:"));
+    }
+
+    [Test]
+    public async Task FallsBackWhenAStoredItemNeverLoads()
+    {
+        var regular = TradesCommand.StoredItemTimeout;
+        TradesCommand.StoredItemTimeout = TimeSpan.FromMilliseconds(50);
+        try
+        {
+            var text = await RunWith(Trade(StalledId, 1), Trade(5, 64)).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.That(text, Does.Contain("an item"));
+            Assert.That(text, Does.Contain("64x Enchanted Coal"));
+        }
+        finally
+        {
+            TradesCommand.StoredItemTimeout = regular;
+        }
     }
 
     private static (long id, long amount, TimeSpan age) Trade(long id, long amount, TimeSpan? age = null)
@@ -57,6 +76,8 @@ public class TradesCommandTests
             .ThrowsAsync(new Exception("not found"));
         stored.Setup(i => i.ApiItemsIdGetAsync(StoredId, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PlayerState.Client.Model.Item { ItemName = "§6Hyperion" });
+        stored.Setup(i => i.ApiItemsIdGetAsync(StalledId, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource<PlayerState.Client.Model.Item>().Task);
         var itemDetails = new ItemDetails(types.Object);
         itemDetails.TagLookup["ENCHANTED_COAL"] = 5;
 
