@@ -227,6 +227,7 @@ namespace Coflnet.Sky.Commands.MC
                 if (UserId.Value != default)
                     Console.WriteLine("UserId was recovered");
             }
+            UserId.ShouldPreventUpdate = ReconnectForOtherAccount;
             if (UserId.Value == default)
             {
                 using var waitLogin = socket.CreateActivity("waitLogin", ConSpan);
@@ -527,6 +528,24 @@ namespace Coflnet.Sky.Commands.MC
         /// True when no account is attached to this session, the same condition under which <see cref="MinecraftSocket.UserId"/> throws
         /// </summary>
         public bool IsSignedOut => AccountUserId == null;
+
+        /// <summary>
+        /// Everything loaded for a connection belongs to one account, so a login with another one is not applied to it.
+        /// The connection is closed instead, the mod reconnects and loads the new account
+        /// </summary>
+        internal bool ReconnectForOtherAccount(string userId)
+        {
+            if (userId == null || IsSignedOut || userId == AccountUserId)
+                return false;
+            _ = socket.TryAsyncTimes(async () =>
+            {
+                socket.Dialog(db => db.MsgLine("You logged in with another account, reconnecting to load it"));
+                // the login is published before it is stored, an instant reconnect could load the old account again
+                await Task.Delay(500);
+                socket.Close();
+            }, "switching account", 1);
+            return true;
+        }
 
         /// <summary>
         /// Uses the settings the mod instance opted to keep for a signed-out session, or the defaults
