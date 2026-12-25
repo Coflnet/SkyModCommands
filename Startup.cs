@@ -92,7 +92,7 @@ public class Startup
         services.AddSingleton<BazaarSignalSubscriptionService>();
         services.AddHostedService(sp => sp.GetRequiredService<BazaarSignalSubscriptionService>());
         services.AddHostedService(s => s.GetRequiredService<FlipperService>());
-        services.AddJaeger(Configuration, 1, 1);
+        AddTracing(services, Configuration);
         services.AddOpenTelemetry().WithTracing(b => b.AddSource(BazaarOrderDisplay.SourceName));
         services.AddTransient<CounterService>();
         services.AddSingleton<ModeratorService>();
@@ -168,10 +168,7 @@ public class Startup
     // This method gets called by the runtime. Use this method to configure the HTTP request pipeline.
     public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
     {
-        app.UseExceptionHandler(errorApp =>
-        {
-            ErrorHandler.Add(errorApp, "modcommands");
-        });
+        app.UseExceptionHandler(HandleErrors);
         app.UseSwagger();
         app.UseSwaggerUI(c =>
         {
@@ -189,6 +186,18 @@ public class Startup
             endpoints.MapHealthChecks("/health/ready");
             endpoints.MapControllers();
         });
+    }
+
+    internal static void AddTracing(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddJaeger(configuration, 1, 1);
+        services.RedactRequestSpans();
+    }
+
+    internal static void HandleErrors(IApplicationBuilder errorApp)
+    {
+        errorApp.RedactRequest();
+        ErrorHandler.Add(errorApp, "modcommands");
     }
 
     private void AddRealizedProfit(IServiceCollection services)
