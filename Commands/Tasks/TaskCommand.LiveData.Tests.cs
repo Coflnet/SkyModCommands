@@ -159,6 +159,20 @@ public class TaskCommandMockDataTests
     }
 
     [Test]
+    public void DetailsDialog_ReportLink_OnlyPreparesTheReport()
+    {
+        var socket = new MinecraftSocket();
+        var result = new TaskResult { Name = "Moonglade Sea Creatures (Hunting)", ProfitPerHour = 12_345_678 };
+
+        var parts = TaskDetailsCommand.BuildDialog(socket, DialogBuilder.New, result).Build();
+
+        var onClick = parts.Single(p => p.onClick?.Contains("/cofl report") == true).onClick;
+        onClick.Should().Be($"suggest:/cofl report method {result.Name} shows {socket.FormatPrice(result.ProfitPerHour)}/h, expected ",
+            "the player has to add the expected number, so the click may only fill the chat field");
+        onClick.Length.Should().BeLessThan("suggest:".Length + 90, "the chat field of Minecraft 1.8.9 ends at 100 characters");
+    }
+
+    [Test]
     public void BuildListHover_IncludesWhereAndFirstSteps()
     {
         var result = new TaskResult

@@ -181,6 +181,10 @@ namespace Coflnet.Sky.Commands.MC
         [JsonIgnore]
         public Coflnet.Sky.Bazaar.Flipper.Client.Model.FleetAllocateResponse LastBazaarPlan { get; set; }
 
+        /// <summary>Task last opened with <c>/cofl taskdetails</c>, added to reports so its numbers can be checked.</summary>
+        [JsonIgnore]
+        public Coflnet.Sky.PlayerState.Client.Model.TaskResult? LastTaskResult { get; set; }
+
         [JsonIgnore]
         public int ActiveBazaarOrderCount => BazaarOrders?.Count(order => order != null) ?? 0;
 
