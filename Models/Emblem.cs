@@ -54,7 +54,7 @@ public class Emblem
 /// <summary>
 /// The catalog of all emblems. The id constants of the achievement backed emblems mirror the authoritative
 /// <c>Achievement</c> enum names from SkyUserState - keep them in sync (see <see cref="Emblem.Id"/>).
-/// The account-age, purchase-based, tier slot, and moderator emblems are exceptions: they are not achievements at all.
+/// The account-age, purchase-based, tier slot, moderator, and bug hunter emblems are exceptions: they are not achievements at all.
 /// Whether a player has one is derived on read from the account creation date, purchase history, tier slot purchases, or
 /// moderator role in <see cref="Services.EmblemService.GetUnlockedForSocket"/>, so their ids don't appear in that enum.
 /// </summary>
@@ -78,6 +78,8 @@ public static class Emblems
     // role emblem - derived from moderator status, not backed by an Achievement
     public const string Moderator = "Moderator";
     public static readonly string ModeratorSymbol = McColorCodes.GOLD + "ⓂⓄⒹ";
+    // bug report emblem - derived from the compensations a moderator gave for a bug, not backed by an Achievement
+    public const string BugHunter = "BugHunter";
     // account-age emblems - derived from the account creation date, not backed by an Achievement
     public const string OneYearVeteran = "OneYearVeteran";
     public const string ThreeYearVeteran = "ThreeYearVeteran";
@@ -119,6 +121,9 @@ public static class Emblems
         // --- suggested extras ---
         new Emblem(Whale, McColorCodes.AQUA + "❖",
             "Whale", "Land a single bazaar flip worth 100M+ coins of profit.", AchievementCategory),
+        // --- rewarded bug reports ---
+        new Emblem(BugHunter, McColorCodes.GREEN + "⌖",
+            "Bug Hunter", "Received CoflCoins for reporting a bug.", AchievementCategory),
         // --- role based ---
         new Emblem(Moderator, ModeratorSymbol,
             "Moderator", "Available to verified Coflnet moderators.", ModeratorCategory),

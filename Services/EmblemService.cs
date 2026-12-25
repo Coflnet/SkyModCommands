@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Coflnet.Payments.Client.Api;
 using Coflnet.Payments.Client.Model;
@@ -36,7 +37,7 @@ public class EmblemService
     private readonly string preApiSlug;
     private readonly ILogger<EmblemService> logger;
     private readonly ConcurrentDictionary<string, (HashSet<string> set, DateTime at)> cache = new();
-    private readonly ConcurrentDictionary<string, ((TimeSpan premium, TimeSpan premiumPlus, int preApiPurchases, bool slotBundle, int slotsPurchased) stats, DateTime at)> purchaseStatsCache = new();
+    private readonly ConcurrentDictionary<string, ((TimeSpan premium, TimeSpan premiumPlus, int preApiPurchases, bool slotBundle, int slotsPurchased, bool bugReported) stats, DateTime at)> purchaseStatsCache = new();
     private SlotProducts slotProductCache;
     private static readonly TimeSpan cacheTtl = TimeSpan.FromMinutes(1);
     private const int purchaseTransactionLimit = 2000;
@@ -201,6 +202,8 @@ public class EmblemService
             if (purchaseStats.slotBundle)
                 set.Add(Emblems.SlotBundle);
             AddMilestoneEmblems(set, slotPurchaseEmblems, purchaseStats.slotsPurchased);
+            if (purchaseStats.bugReported)
+                set.Add(Emblems.BugHunter);
         }
         return set;
     }
@@ -208,17 +211,18 @@ public class EmblemService
     /// <summary>
     /// <see cref="GetPurchaseStats(MinecraftSocket, string)"/> for an already resolved account.
     /// </summary>
-    internal Task<(TimeSpan premium, TimeSpan premiumPlus, int preApiPurchases, bool slotBundle, int slotsPurchased)> GetPurchaseStats(MinecraftSocket socket, GoogleUser user)
+    internal Task<(TimeSpan premium, TimeSpan premiumPlus, int preApiPurchases, bool slotBundle, int slotsPurchased, bool bugReported)> GetPurchaseStats(MinecraftSocket socket, GoogleUser user)
     {
         return GetPurchaseStats(socket, user.Id.ToString());
     }
 
     /// <summary>
     /// Accumulated Premium and Premium+ time, the number of Pre API purchases, whether a tier slot bundle
-    /// was bought and how many tier slots were bought in total. Tier slot packages count with their own tier, duration and slot count
+    /// was bought, how many tier slots were bought in total and whether a bug report was rewarded.
+    /// Tier slot packages count with their own tier, duration and slot count
     /// (a bundle contains several slots); every other product is recognised by its slug.
     /// </summary>
-    private async Task<(TimeSpan premium, TimeSpan premiumPlus, int preApiPurchases, bool slotBundle, int slotsPurchased)> GetPurchaseStats(MinecraftSocket socket, string userId)
+    private async Task<(TimeSpan premium, TimeSpan premiumPlus, int preApiPurchases, bool slotBundle, int slotsPurchased, bool bugReported)> GetPurchaseStats(MinecraftSocket socket, string userId)
     {
         if (purchaseStatsCache.TryGetValue(userId, out var cached) && cached.at + cacheTtl > DateTime.UtcNow)
             return cached.stats;
@@ -249,7 +253,7 @@ public class EmblemService
                 if (isPremiumPlus)
                     premiumPlus += duration;
             }
-            var result = (premium, premiumPlus, preApiPurchases, slotBundle, slotsPurchased);
+            var result = (premium, premiumPlus, preApiPurchases, slotBundle, slotsPurchased, transactions.Any(IsBugReward));
             purchaseStatsCache[userId] = (result, DateTime.UtcNow);
             return result;
         }
@@ -267,6 +271,16 @@ public class EmblemService
         if (slotProduct != null)
             return IsTier(slotProduct, preApiSlug) ? (int)CountSlots(purchases, slotProduct) : 0;
         return purchases.Key.StartsWith(preApiSlug, StringComparison.Ordinal) ? purchases.Count() : 0;
+    }
+
+    /// <summary>
+    /// Moderators reward a bug report with a compensation that has "bug" in its reason.
+    /// The automatic slowdown, nec and ad compensations don't count, their reference can contain a player name or hash.
+    /// </summary>
+    private static bool IsBugReward(ExternalTransaction transaction)
+    {
+        return transaction.Amount > 0 && transaction.ProductId?.StartsWith("compensation", StringComparison.Ordinal) == true
+            && Regex.IsMatch(transaction.Reference ?? string.Empty, @"^(?!slowdown from |nec-|ad-).*\bbug", RegexOptions.IgnoreCase);
     }
 
     private (TimeSpan duration, bool premiumPlus) GetSlotDuration(IGrouping<string, ExternalTransaction> purchases, PurchaseableProduct slotProduct)
