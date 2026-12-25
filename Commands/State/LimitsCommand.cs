@@ -20,6 +20,7 @@ public class LimitsCommand : McCommand
             db.MsgLine("In the last 24 hours you have:");
             NewMethod(db, limits.TradeSent / 10, "traded");
             NewMethod(db, limits.NpcSold / 10, "sold to npc");
+            NewMethod(db, limits.AuctionBidded / 10, "spent on the auction house");
             return db;
         });
     }
