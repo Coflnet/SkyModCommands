@@ -11,8 +11,10 @@ internal static class VerifiedModAccount
     internal static string GetSignedInUserId(MinecraftSocket socket)
     {
         var userId = socket.sessionLifesycle?.UserId?.Value;
-        return int.TryParse(userId, out var id) && id > 0 ? userId : null;
+        return IsUserId(userId) ? userId : null;
     }
+
+    internal static bool IsUserId(string userId) => int.TryParse(userId, out var id) && id > 0;
 
     internal static async Task<string> RequireCurrentPlayer(MinecraftSocket socket, string userId)
     {
