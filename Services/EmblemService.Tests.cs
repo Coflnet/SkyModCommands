@@ -283,6 +283,34 @@ public class EmblemServiceTests
         Assert.That(unlocked, Has.No.Member("SlotsTwenty").And.No.Member("SlotsFifty"));
     }
 
+    [TestCase("compensation", "bug report flip menu", 600, true)]
+    [TestCase("compensation", "reporting a Bug", 600, true)]
+    [TestCase("compensationAAAAAABHhpk=", "bugreport", 600, true)] // payments renames old versions of a product
+    [TestCase("compensation", "abusing a bug", -600, false)]
+    [TestCase("compensation", "debugging", 600, false)]
+    [TestCase("compensation", "slowdown from Bug_Catcher 12:30", 100, false)]
+    [TestCase("compensation", "nec-bug4711", 1800, false)]
+    [TestCase("compensation", "ad-bug4711", 4, false)]
+    [TestCase("transfer", "bug report", 600, false)]
+    public async Task BugHunterEmblemNeedsCompensationForBug(string productId, string reference, double amount, bool expected)
+    {
+        var transactionApi = new Mock<ITransactionApi>();
+        transactionApi.Setup(api => api.TransactionUUserIdGetAsync("50", 0, 2000, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ExternalTransaction>
+            {
+                new(productId: "compensation", amount: 100),
+                new(productId: productId, reference: reference, amount: amount)
+            });
+        var slotsApi = new Mock<ITierSlotsApi>();
+        slotsApi.Setup(api => api.ApiTierSlotsProductsGetAsync(0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PurchaseableProduct>());
+        var socket = new TierSlotSocket("50", transactionApi.Object, slotsApi.Object);
+
+        var unlocked = await CreateService().GetUnlockedForSocket(socket);
+
+        Assert.That(unlocked.Contains("BugHunter"), Is.EqualTo(expected));
+    }
+
     /// <summary>
     /// A logged in socket without a database backed account, so only the payments user id is known.
     /// </summary>
