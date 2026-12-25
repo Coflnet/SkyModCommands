@@ -30,6 +30,7 @@ public static class ModLoginExtensions
             userId.Dispose();
             return;
         }
+        userId.ShouldPreventUpdate = current.ReconnectForOtherAccount;
         // the session owns the value from here on and disposes it when it ends
         if (!current.TryAdopt(ref current.UserId, userId))
             return;
