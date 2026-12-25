@@ -385,7 +385,8 @@ namespace Coflnet.Sky.Commands.MC;
         public void StartNewConnectionSpan()
         {
             var previous = ConSpan;
-            ConSpan = CreateActivity("connection") ?? new Activity("connection");
+            Activity.Current = null; // the new span would join the trace of the running one
+            ConSpan = CreateActivity("connection") ?? new Activity("connection").Start();
             if (previous != null)
             {
                 using var span = CreateActivity("previous", ConSpan);

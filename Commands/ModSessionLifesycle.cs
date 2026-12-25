@@ -1696,7 +1696,7 @@ namespace Coflnet.Sky.Commands.MC
             while (socket.TopBlocked.Count > max)
                 socket.TopBlocked.TryDequeue(out _);
             spamController.Reset();
-            if (socket.ConSpan.Duration > TimeSpan.FromHours(0.1))
+            if (DateTime.UtcNow - socket.ConSpan.StartTimeUtc > TimeSpan.FromHours(1)) // Duration stays 0 until the span ends
             {
                 socket.StartNewConnectionSpan();
             }

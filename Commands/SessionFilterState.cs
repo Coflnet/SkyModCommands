@@ -116,10 +116,10 @@ public class SessionFilterState : IDisposable
 
         void ShowConfigUpdateOption(OwnedConfigs.OwnedConfig loadedConfigMetadata, ConfigContainer newConfig)
         {
-            span.Log($"new config {newConfig.Name} {newConfig.Version} > {loadedConfigMetadata.Version}");
+            lifesycle.ConSpan.Log($"new config {newConfig.Name} {newConfig.Version} > {loadedConfigMetadata.Version}");
             if (newConfig.Version > loadedConfigMetadata.Version)
             {
-                using var updateSpan = socket.CreateActivity("configUpdate", span);
+                using var updateSpan = socket.CreateActivity("configUpdate", lifesycle.ConSpan);
                 updateSpan?.SetTag("newVersion", newConfig.Version);
                 updateSpan?.SetTag("oldVersion", loadedConfigMetadata.Version);
                 updateSpan?.SetTag("configName", newConfig.Name);
