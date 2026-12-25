@@ -600,7 +600,7 @@ namespace Coflnet.Sky.Commands.MC;
                 loadSpan?.SetTag("loading", "externally");
                 try
                 {
-                    var profile = await PlayerSearch.Instance.GetMcProfile(passedId);
+                    var profile = await PlayerSearch.Instance.GetMcProfile(passedId) ?? await GetProfileByOldName(passedId);
                     uuid = profile.Id;
                     SessionInfo.McName = profile.Name;
                     await IndexerClient.TriggerNameUpdate(uuid);
@@ -613,6 +613,19 @@ namespace Coflnet.Sky.Commands.MC;
             SessionInfo.McUuid = uuid;
             loadSpan?.SetTag("playerId", passedId);
             loadSpan?.SetTag("uuid", uuid);
+        }
+
+        /// <summary>
+        /// Finds a renamed player, the player state of earlier connections is still stored under the old name
+        /// </summary>
+        internal async Task<PlayerSearch.MinecraftProfile> GetProfileByOldName(string name)
+        {
+            var state = await GetService<PlayerState.Client.Api.IPlayerStateApi>().PlayerStatePlayerIdGetAsync(name);
+            if (state.McInfo.Uuid == Guid.Empty)
+                throw new CoflnetException("player_not_found", $"Nobody connected with the name `{name}` before");
+            var uuid = state.McInfo.Uuid.ToString("N");
+            var currentName = await GetService<PlayerName.PlayerNameService>().GetName(uuid);
+            return new() { Id = uuid, Name = string.IsNullOrEmpty(currentName) ? name : currentName };
         }
 
 
