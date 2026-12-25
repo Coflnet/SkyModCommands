@@ -89,6 +89,9 @@ namespace Coflnet.Sky.Commands.MC
                 });
                 lastSentSpan.Log(JsonConvert.SerializeObject(toBeLogged, Formatting.Indented), 30_000);
             }
+            if (socket.SessionInfo.LastTaskResult != null)
+                using (var lastTaskSpan = socket.CreateActivity("lastTask", reportSpan))
+                    lastTaskSpan.Log(JsonConvert.SerializeObject(socket.SessionInfo.LastTaskResult, Formatting.Indented), 30_000);
             reportSpan.Log("delay: " + socket.sessionLifesycle.CurrentDelay + "\nsession info " + JsonConvert.SerializeObject(socket.SessionInfo, Formatting.Indented), 30_000);
             TryAddingAllSettings(socket, reportSpan);
             socket.Send(Response.Create("getMods", 0));
