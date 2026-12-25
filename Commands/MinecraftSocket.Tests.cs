@@ -9,9 +9,14 @@ using System.Threading.Tasks;
 using Coflnet.Sky.Commands;
 using Coflnet.Sky.Commands.MC;
 using Coflnet.Sky.Commands.Shared;
+using Coflnet.Sky.PlayerName;
+using Coflnet.Sky.PlayerName.Client.Api;
+using Coflnet.Sky.PlayerState.Client.Api;
+using Coflnet.Sky.PlayerState.Client.Model;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using AwesomeAssertions;
@@ -89,6 +94,42 @@ public class MinecraftSocketTests
         });
 
         Assert.That(registrations, Is.EqualTo(1));
+    }
+
+    [TestCase("\"NewName\"", "NewName")]
+    [TestCase("", "OldName")]
+    public async Task FindsRenamedPlayerByOldName(string storedName, string expectedName)
+    {
+        var uuid = Guid.NewGuid();
+        var names = new Mock<IPlayerNameApi>();
+        names.Setup(n => n.PlayerNameNameUuidGetAsync(uuid.ToString("N"), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(storedName);
+        var socket = SocketWithState("OldName", uuid);
+        socket.Setup(s => s.GetService<PlayerNameService>())
+            .Returns(new PlayerNameService(names.Object, NullLogger<PlayerNameService>.Instance));
+
+        var profile = await socket.Object.GetProfileByOldName("OldName");
+
+        Assert.That(profile.Id, Is.EqualTo(uuid.ToString("N")));
+        Assert.That(profile.Name, Is.EqualTo(expectedName));
+    }
+
+    [Test]
+    public void NameWithoutStoredUuidIsNotFound()
+    {
+        var socket = SocketWithState("Typo", Guid.Empty);
+
+        Assert.ThrowsAsync<CoflnetException>(() => socket.Object.GetProfileByOldName("Typo"));
+    }
+
+    private static Mock<MinecraftSocket> SocketWithState(string name, Guid uuid)
+    {
+        var states = new Mock<IPlayerStateApi>();
+        states.Setup(s => s.PlayerStatePlayerIdGetAsync(name, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StateObject(mcInfo: new McInfo(uuid)));
+        var socket = new Mock<MinecraftSocket>();
+        socket.Setup(s => s.GetService<IPlayerStateApi>()).Returns(states.Object);
+        return socket;
     }
 
     [Test]
