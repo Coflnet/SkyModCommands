@@ -1382,6 +1382,7 @@ namespace Coflnet.Sky.Commands.MC
             }
 
             SessionInfo.SentWelcome = true;
+            _ = socket.TryAsyncTimes(() => new SessionTip(socket).Run(SessionToken), "session tip", 1);
             await SendAuthorizedHello(info);
             await ApplyStoredRegionRouting(info, span);
             if (FlipSettings.Value.ModSettings.AutoStartFlipper)
