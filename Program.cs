@@ -66,13 +66,21 @@ namespace Coflnet.Sky.ModCommands.MC
                 // Shared OTel logging configuration from Coflnet.Core.
                 // Bridges ILogger -> OTLP (HttpProtobuf) with trace-log correlation,
                 // k8s pod attributes, and DEV_LOGGING console fallback.
-                .ConfigureLogging((context, logging) => logging.AddOpenTelemetryLogging(
-                    context.Configuration,
-                    context.Configuration["JAEGER_SERVICE_NAME"] ?? "sky-commands-mod"))
+                .ConfigureLogging(ConfigureLogging)
                 .ConfigureWebHostDefaults(webBuilder =>
                 {
                     webBuilder.UseStartup<Startup>();
                 });
+
+        internal static void ConfigureLogging(HostBuilderContext context, ILoggingBuilder logging)
+        {
+            logging.AddOpenTelemetryLogging(
+                context.Configuration,
+                context.Configuration["JAEGER_SERVICE_NAME"] ?? "sky-commands-mod");
+            // Attaches the request path to every log entry as scope, on the ApiKey endpoints that contains the key.
+            // The path is still available on the trace the entry belongs to.
+            logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.None);
+        }
 
         private static TaskFactory factory = new TaskFactory();
         public static void RunIsolatedForever(Func<Task> todo, string message, int backoff = 2000)
