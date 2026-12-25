@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Core;
@@ -18,6 +19,27 @@ namespace Coflnet.Sky.Commands.MC
         "you include as much information as possible.")]
     public class ReportCommand : McCommand
     {
+        /// <summary>
+        /// Commands that often solve a reported problem, only the first match is suggested
+        /// </summary>
+        private static readonly (string Pattern, string Text, string Command)[] CommonFixes =
+        [
+            ("Chat report for ", null, null), // quotes another user, nothing to suggest
+            (@"\b(no|not|any|don\S*t|can\S*t)\b.{0,15}\bflips\b|\bflips\b.{0,10}\b(not|don\S*t)\b", "Not getting flips? See what blocks them", "/cofl blocked"),
+            (@"delay|\b(slow|late)\b", "Flips arrive late? See your current delay", "/cofl delay"),
+            (@"\bprem|licen[cs]e", "Premium not active? See which account uses it", "/cofl licenses list"),
+            (@"\blog(ged|ging)? ?in\b|verif", "Trouble with login or verification? Get the next step", "/cofl verify"),
+            (@"\blore\b|price paid", "Wrong info on items? Choose what is shown", "/cofl lore"),
+            ("(settings|config).*(lost|gone|reset)|(lost|gone|reset).*(settings|config)", "Settings gone? Restore a backup", "/cofl backup list"),
+        ];
+
+        internal static (string Pattern, string Text, string Command) FindCommonFix(string report)
+        {
+            // only the start because the mod appends item descriptions to some reports
+            var message = report.Truncate(150) ?? "";
+            return CommonFixes.FirstOrDefault(f => Regex.IsMatch(message, f.Pattern, RegexOptions.IgnoreCase));
+        }
+
         public override bool IsPublic => true;
         public override async Task Execute(MinecraftSocket socket, string arguments)
         {
@@ -34,6 +56,9 @@ namespace Coflnet.Sky.Commands.MC
             dev.Logger.Instance.Info(JsonConvert.SerializeObject(socket.Settings));
 
             socket.SendMessage(COFLNET + "Thanks for your report :)\n If you need further help, please refer to this report with " + McColorCodes.AQUA + spanId, "http://" + singleReportSpan.Context.TraceId, "click to get full link");
+            var fix = FindCommonFix(arguments);
+            if (fix.Command != null)
+                socket.Dialog(db => db.MsgLine($"{fix.Text} with {McColorCodes.AQUA}{fix.Command}", fix.Command, $"Click to run {McColorCodes.AQUA}{fix.Command}"));
             socket.Dialog(db => db.MsgLine("If not done already consider creating a new thread by writing into our bug-report channel on discord. [click to open]", "https://discord.com/channels/267680588666896385/884002032392998942", "redirects to discord"));
             await Task.Delay(2000).ConfigureAwait(false);
             // repost 
