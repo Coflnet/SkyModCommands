@@ -478,7 +478,7 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         }
     }
 
-    private async Task<(bool flowControl, double value)> GetPrice(IPlayerApi apiService, (SaveAuction First, Sniper.Client.Model.PriceEstimate Second) item, string uuid, Activity listingSpan)
+    internal async Task<(bool flowControl, double value)> GetPrice(IPlayerApi apiService, (SaveAuction First, Sniper.Client.Model.PriceEstimate Second) item, string uuid, Activity listingSpan)
     {
         var storedEstimate = socket.GetService<IPriceStorageService>().GetPrice(Guid.Parse(socket.SessionInfo.McUuid), Guid.Parse(uuid));
         var purchases = await GetItemPurchases(apiService, uuid);
@@ -489,6 +489,7 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         }
         var flips = await GetFlipData(purchases);
         var target = (flips.Select(f => (long)f.TargetPrice).DefaultIfEmpty(item.Second.Median).Average() + item.Second.Median) / 2;
+        var craftCostTarget = 0;
         if (flips.Count == 0)
         {
             if (!socket.SessionInfo.SellAll)
@@ -520,6 +521,10 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         {
             listingSpan.Log($"Found {flips.Count} flips but they are too old, using mostly median {item.Second.Median} -> {target}");
             target = item.Second.Median;
+            // it isn't stored which finder the item was bought with, so the lowest target counts
+            var enabledFlips = flips.Where(IsFinderEnabled).ToList();
+            if (enabledFlips.Any(f => f.FinderType == FinderType.CraftCost))
+                craftCostTarget = enabledFlips.Min(f => f.TargetPrice);
         }
         var checkFilters = new Dictionary<string, string>() {
                 { "UId", uuid },
@@ -548,6 +553,13 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         else if (stored > 200_000 && wasItemChanged)
         {
             listingSpan.Log($"Found stored price {stored} for {item.First.ItemName} but item was changed since purchase, using market price {target} instead");
+        }
+        else if (stored >= 0 && craftCostTarget > 0)
+        {
+            // the median can be way below craft cost, only go 5% below the lowest price it was already listed for
+            var floor = sellAttempts.Count == 0 ? craftCostTarget : Math.Min(craftCostTarget, sellAttempts.Min(a => a.StartingBid)) * 0.95;
+            listingSpan.Log($"Found craft cost target {craftCostTarget} and {sellAttempts.Count} attempts to sell, raising {target} to at least {floor}");
+            target = Math.Max(target, floor);
         }
         // list at least at 90% of median
         target = Math.Max(target, item.Second.Median * 0.9);
