@@ -62,10 +62,8 @@ public class CircumventTracker
         for (var attempt = 0; attempt < 4; attempt++)
         {
             var auction = await FindAuction(socket, excludedAuctions) ?? throw new Exception("No auction found");
-            if (auction.Context.ContainsKey("cname") && !auction.Context["cname"].EndsWith("-us") && Random.Shared.NextDouble() < 0.5)
-            {
-                auction.Context["cname"] = auction.Context["cname"].Replace(McColorCodes.DARK_GRAY + '.', "").Replace(McColorCodes.DARK_GRAY + "!", "") + McColorCodes.GRAY + "-us";
-            }
+            if (Random.Shared.NextDouble() < 0.5)
+                MarkAsUsFlip(auction);
             var lowPriced = new LowPricedAuction()
             {
                 Auction = auction,
@@ -105,6 +103,14 @@ public class CircumventTracker
         }
         logger.LogWarning("Could not reserve a challenge auction for {UserId} after excluding {Count} occupied auctions", socket.UserId, excludedAuctions.Count);
         return null;
+    }
+
+    /// <summary>Auctions loaded from the database have no context</summary>
+    internal static void MarkAsUsFlip(SaveAuction auction)
+    {
+        if (auction.Context?.TryGetValue("cname", out var name) != true || name.EndsWith("-us"))
+            return;
+        auction.Context["cname"] = name.Replace(McColorCodes.DARK_GRAY + '.', "").Replace(McColorCodes.DARK_GRAY + "!", "") + McColorCodes.GRAY + "-us";
     }
 
     private static bool LikelyLegit(IMinecraftSocket socket)
