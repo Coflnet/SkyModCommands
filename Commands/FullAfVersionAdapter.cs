@@ -73,20 +73,6 @@ public partial class FullAfVersionAdapter : AfVersionAdapter
         return await BazaarOrderAmountHelper.GetKnownItemCategory(tag, filterStateService);
     }
 
-    public override async Task<bool> SendFlip(FlipInstance flip)
-    {
-        if (socket.UserId == null && socket.Version.StartsWith("af-3"))
-        {
-            socket.Dialog(db => db.MsgLine($"{McColorCodes.YELLOW}You should login to receive flips, tpye `/cofl verify` to get instructions."));
-            return true;
-        }
-        var result = await base.SendFlip(flip);
-        var uuid = GetUuid(flip.Auction);
-        if (uuid == null)
-            return result;
-        return result;
-    }
-
     private (string Uuid, string Profile) ListingIdentity => (socket.SessionInfo.McUuid, socket.SessionInfo.ProfileId);
 
     public override async Task TryToListAuction()

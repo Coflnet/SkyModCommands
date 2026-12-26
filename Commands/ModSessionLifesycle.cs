@@ -2065,9 +2065,9 @@ namespace Coflnet.Sky.Commands.MC
             {
                 var auction = item.Auction;
                 if (Random.Shared.NextDouble() < 0.3)
-                    auction.Context["cname"] = auction.ItemName + McColorCodes.DARK_GRAY + "!";
+                    AddNameSuffix(auction, "!");
                 else if (Random.Shared.NextDouble() < 0.3)
-                    auction.Context["cname"] = auction.ItemName + McColorCodes.DARK_GRAY + "-us";
+                    AddNameSuffix(auction, "-us");
                 var loss = auction.StartingBid - item.Value.Median;
                 using var sendSpan = socket.CreateActivity("shitItem", ConSpan)
                         ?.AddTag("auctionId", auction.Uuid)?.AddTag("ip", socket.ClientIp)
@@ -2089,6 +2089,10 @@ namespace Coflnet.Sky.Commands.MC
             }
 
         }
+
+        /// <summary>Auctions loaded from the database have no context</summary>
+        internal static void AddNameSuffix(SaveAuction auction, string suffix)
+            => (auction.Context ??= new())["cname"] = auction.ItemName + McColorCodes.DARK_GRAY + suffix;
 
         private async Task SendAfkWarningMessages(DelayHandler.Summary sumary)
         {

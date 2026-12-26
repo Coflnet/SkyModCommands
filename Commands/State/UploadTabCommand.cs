@@ -40,14 +40,14 @@ namespace Coflnet.Sky.Commands.MC
                     socket.SessionInfo.ProfileId = item["Profile: ".Length..];
                 }
 
-                // Look for youtube entries like: "[482] [YOUTUBE] Alaawii"
+                // Look for youtube entries like: "[482] [YOUTUBE] Alaawii", the name can be followed by an emblem: "[523] [YOUTUBE] Jules ꕪ"
                 var tag = "[YOUTUBE]";
                 var idx = item.IndexOf(tag, StringComparison.OrdinalIgnoreCase);
                 if (idx >= 0)
                 {
                     // name follows the tag
                     var nameStart = idx + tag.Length;
-                    var name = item.Length > nameStart ? item[nameStart..].Trim() : string.Empty;
+                    var name = item.Length > nameStart ? item[nameStart..].Trim().Split(' ')[0] : string.Empty;
                     if (string.IsNullOrWhiteSpace(name))
                         continue;
 
