@@ -25,6 +25,37 @@ public class ModSessionLifesycleTests
     private TestSocket socket;
 
     [Test]
+    public void ConnectionTraceIsSplitAndLinkedEveryHour()
+    {
+        var spans = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "hourly",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = spans.Add
+        };
+        ActivitySource.AddActivityListener(listener);
+        DiHandler.OverrideService<ActivitySource, ActivitySource>(new ActivitySource("hourly"));
+        var socket = new MinecraftSocket();
+        var session = new ModSessionLifesycle(socket);
+        socket.StartNewConnectionSpan();
+        var first = socket.ConSpan;
+
+        first.SetStartTime(DateTime.UtcNow.AddMinutes(-59));
+        session.HouseKeeping();
+        Assert.That(socket.ConSpan, Is.SameAs(first));
+
+        first.SetStartTime(DateTime.UtcNow.AddMinutes(-61));
+        using (socket.CreateActivity("timer", first))
+            session.HouseKeeping();
+
+        Assert.That(socket.ConSpan.TraceId, Is.Not.EqualTo(first.TraceId));
+        var links = spans.Where(s => s.OperationName == "previous").ToList();
+        Assert.That(links.Single(s => s.TraceId == first.TraceId).GetTagItem("next"), Is.EqualTo(socket.ConSpan.TraceId));
+        Assert.That(links.Single(s => s.TraceId == socket.ConSpan.TraceId).GetTagItem("previous"), Is.EqualTo(first.TraceId));
+    }
+
+    [Test]
     public void EventHoverUsesHoverFromMessageData()
     {
         var withHover = JsonConvert.DeserializeObject<Coflnet.Sky.EventBroker.Client.Model.MessageContainer>(
