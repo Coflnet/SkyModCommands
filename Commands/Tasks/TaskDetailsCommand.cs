@@ -36,6 +36,7 @@ public class TaskDetailsCommand : McCommand
             return;
         }
         result = TaskCommand.PrepareTaskResult(result);
+        socket.SessionInfo.LastTaskResult = result;
 
         socket.Dialog(db => BuildDialog(socket, db, result, bazaarTags));
     }
@@ -159,7 +160,11 @@ public class TaskDetailsCommand : McCommand
                 .MsgLine(result.Details);
         }
 
-        return db;
+        // keep it short, the chat field of Minecraft 1.8.9 ends at 100 characters
+        return db.LineBreak()
+            .MsgLine($"{McColorCodes.GRAY}Numbers look wrong? [{McColorCodes.GOLD}Report this method{McColorCodes.GRAY}]",
+                $"suggest:/cofl report method {result.Name} shows {socket.FormatPrice(result.ProfitPerHour)}/h, expected ",
+                "Click to prepare a report in your chat field\nAdd what you expected and send it");
     }
 
     /// <summary>

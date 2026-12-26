@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Diagnostics;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,7 +12,11 @@ using Coflnet.Sky.PlayerState.Client.Api;
 using Coflnet.Sky.PlayerState.Client.Model;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using WebSocketSharp.Net.WebSockets;
+using WebSocketSharp.Server;
 
 namespace Coflnet.Sky.Commands.MC.Tasks;
 
@@ -33,6 +40,25 @@ public class TaskCommandSessionIdTests
         public override T GetService<T>() => services.TryGetValue(typeof(T), out var service) ? (T)service : Mock.Of<T>();
         // Rendering the actual dialog needs no infra for this test - only which id was requested does.
         public override void Dialog(Func<ModCommands.Dialogs.SocketDialogBuilder, ModCommands.Dialogs.DialogBuilder> creation) { }
+        public override void SendMessage(string text, string clickAction = null, string hoverText = null) { }
+        public override void Send(Response response) { }
+
+        public List<Activity> Spans { get; } = new();
+        public override Activity CreateActivity(string name, Activity parent = null)
+        {
+            var span = new Activity(name);
+            Spans.Add(span);
+            return span;
+        }
+
+        // a report also contains the client ip and the tier sessions, both need a started session
+        public void StartSession()
+        {
+            var headers = new NameValueCollection { { "CF-Connecting-IP", "192.0.2.1" } };
+            typeof(WebSocketBehavior).GetField("_context", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(this, Mock.Of<WebSocketContext>(c => c.Headers == headers));
+            sessionLifesycle = new ModSessionLifesycle(this) { TierManager = Mock.Of<IAccountTierManager>() };
+        }
     }
 
     private static (TestSocket socket, Mock<ITaskApi> taskApi) MakeSocket()
@@ -78,5 +104,27 @@ public class TaskCommandSessionIdTests
         taskApi.Verify(a => a.TaskPlayerIdResultsTaskNameGetAsync(PlayerName, "Forge", It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
         taskApi.Verify(a => a.TaskPlayerIdResultsTaskNameGetAsync(PlayerUuid, "Forge", It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never,
             "player state is keyed by name, not uuid - sending the uuid used to silently return an empty state");
+    }
+
+    [Test]
+    public async Task TaskDetailsCommand_Execute_ShownResultIsAttachedToReports()
+    {
+        var (socket, taskApi) = MakeSocket();
+        socket.StartSession();
+        // like most real results longer than the 6000 characters a log entry has by default
+        var breakdown = new MethodBreakdown { HowTo = new string('a', 7000), Source = "formula" };
+        taskApi.Setup(a => a.TaskPlayerIdResultsTaskNameGetAsync(PlayerName, "Forge", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TaskResult { Name = "Forge", ProfitPerHour = 1000, Breakdown = breakdown });
+
+        await new TaskDetailsCommand().Execute(socket, "\"Forge\"");
+        await new ReportCommand().Execute(socket, "\"method Forge shows 1,000/h, expected 5,000\"");
+
+        var span = socket.Spans.FirstOrDefault(s => s.OperationName == "lastTask");
+        span.Should().NotBeNull();
+        var logged = JObject.Parse((string)span.Events.Single().Tags.Single(t => t.Key == "message").Value);
+        ((string)logged["name"]).Should().Be("Forge");
+        ((int)logged["profitPerHour"]).Should().Be(1000);
+        ((string)logged["breakdown"]["source"]).Should().Be("formula");
+        JsonConvert.SerializeObject(socket.SessionInfo).Should().NotContain("Forge", "the session is logged with every error and sent to proxies");
     }
 }
