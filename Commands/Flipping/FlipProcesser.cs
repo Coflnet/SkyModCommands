@@ -93,6 +93,8 @@ namespace Coflnet.Sky.Commands.MC
         {
             if (Settings == null || socket.HasFlippingDisabled())
                 return null;
+            if (socket.ModAdapter is FullAfVersionAdapter && socket.sessionLifesycle.IsSignedOut)
+                return null; // the login prompt tells them what to do
 
             if (!Settings.IsCompiled)
             {

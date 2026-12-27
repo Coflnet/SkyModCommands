@@ -104,6 +104,30 @@ public class FlipProcesserMatchReportTests
         socket.Flips.Should().BeEmpty();
     }
 
+    [TestCase(true, null, 0)]
+    [TestCase(true, "5", 1)]
+    [TestCase(false, null, 1)]
+    public async Task SignedOutBafClientGetsNoFlips(bool isBaf, string userId, int expectedFlips)
+    {
+        if (isBaf)
+            socket.ModAdapter = new RecordingBafAdapter(socket);
+        lifesycle.UserId = SelfUpdatingValue<string>.CreateNoUpdate(userId);
+
+        await lifesycle.FlipProcessor.ProcessFlip(Flip());
+
+        socket.Flips.Should().HaveCount(expectedFlips);
+        socket.TopBlocked.Should().BeEmpty("the settings did not block anything");
+    }
+
+    private sealed class RecordingBafAdapter(TestSocket testSocket) : FullAfVersionAdapter(testSocket)
+    {
+        public override Task<bool> SendFlip(FlipInstance flip)
+        {
+            testSocket.Flips.Add(flip);
+            return Task.FromResult(true);
+        }
+    }
+
     [Test]
     public async Task FreeSessionIsNotReported()
     {

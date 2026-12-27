@@ -1,9 +1,19 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
+using Coflnet.Sky.Api.Client.Api;
+using Coflnet.Sky.Commands.Shared;
+using Coflnet.Sky.Core;
+using Coflnet.Sky.FlipTracker.Client.Api;
+using Coflnet.Sky.ModCommands.Services;
 using Coflnet.Sky.Proxy.Client.Api;
 using Coflnet.Sky.Proxy.Client.Client;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
+using FinderType = Coflnet.Sky.FlipTracker.Client.Model.FinderType;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -132,6 +142,70 @@ public class FullAfVersionAdapterTests
         var error = new ApiException(429, "Request limit reached", null, headers);
         var now = new DateTimeOffset(2015, 10, 21, 7, 28, 0, TimeSpan.Zero);
         Assert.That(FullAfVersionAdapter.GetProfileRateLimitDelay(error, now), Is.EqualTo(TimeSpan.FromSeconds(expectedSeconds)));
+    }
+
+    [TestCase(100_000_000)]
+    [TestCase(94_050_000, 99_000_000)]
+    [TestCase(57_000_000, 60_000_000, 99_000_000)]
+    [TestCase(95_000_000, 500_000_000)] // listed by hand for way too much
+    [TestCase(20_000_000, 15_000_000)] // median is higher
+    public async Task OldCraftCostFlipIsNotRelistedFarBelowItsTarget(long expected, params long[] failedListings)
+    {
+        Assert.That(await GetPriceOfOldFlip(failedListings: failedListings), Is.EqualTo(expected).Within(1));
+    }
+
+    [Test]
+    public async Task OtherOldFlipsAreRelistedForTheMedian()
+    {
+        Assert.That(await GetPriceOfOldFlip(found: FinderType.SNIPERMEDIAN), Is.EqualTo(20_000_000));
+        Assert.That(await GetPriceOfOldFlip(enabled: LowPricedAuction.FinderType.SNIPERS), Is.EqualTo(20_000_000));
+        Assert.That(await GetPriceOfOldFlip(stored: -2), Is.EqualTo(20_000_000), "do not relist filter with sellinventory");
+    }
+
+    [Test]
+    public async Task LowestTargetCountsWhenSeveralFindersFoundTheOldFlip()
+    {
+        Assert.That(await GetPriceOfOldFlip(enabled: LowPricedAuction.FinderType.CraftCost | LowPricedAuction.FinderType.SNIPER_MEDIAN,
+            medianFinderTarget: 50_000_000), Is.EqualTo(50_000_000));
+    }
+
+    /// <summary>Relist price of an item bought 3 days ago with a target of 100m while the closest median is 20m</summary>
+    private static async Task<double> GetPriceOfOldFlip(FinderType found = FinderType.CraftCost,
+        LowPricedAuction.FinderType enabled = LowPricedAuction.FinderType.CraftCost, long stored = 0, int medianFinderTarget = 0, params long[] failedListings)
+    {
+        List<FlipTracker.Client.Model.Flip> flips = [new(targetPrice: 100_000_000, finderType: found, timestamp: DateTime.UtcNow.AddDays(-3))];
+        if (medianFinderTarget > 0)
+            flips.Add(new(targetPrice: medianFinderTarget, finderType: FinderType.SNIPERMEDIAN, timestamp: DateTime.UtcNow.AddDays(-3)));
+        var tracker = new Mock<ITrackerApi>();
+        tracker.Setup(t => t.GetFlipsOfAuctionAsync(It.IsAny<long>(), 0, default)).ReturnsAsync(flips);
+        var player = new Mock<IPlayerApi>();
+        player.Setup(p => p.ApiPlayerPlayerUuidBidsGetAsync(It.IsAny<string>(), 0, It.IsAny<Dictionary<string, string>>(), 0, default))
+            .ReturnsAsync([new(auctionId: "a", itemName: "Hyperion", tag: "HYPERION")]);
+        player.Setup(p => p.ApiPlayerPlayerUuidAuctionsGetAsync(It.IsAny<string>(), 0, It.IsAny<Dictionary<string, string>>(), 0, default))
+            .ReturnsAsync(failedListings.Select(price => new Api.Client.Model.AuctionResult("a", 0, "Hyperion", "HYPERION", default, price)).ToList());
+        var prices = new Mock<IPriceStorageService>();
+        prices.Setup(p => p.GetPrice(It.IsAny<Guid>(), It.IsAny<Guid>())).ReturnsAsync(stored);
+        var socket = new Mock<MinecraftSocket>();
+        socket.Setup(s => s.GetService<ITrackerApi>()).Returns(tracker.Object);
+        socket.Setup(s => s.GetService<IPriceStorageService>()).Returns(prices.Object);
+        socket.Setup(s => s.GetService<AuctionService>()).Returns(AuctionService.Instance);
+        socket.Setup(s => s.GetService<ILogger<FullAfVersionAdapter>>()).Returns(NullLogger<FullAfVersionAdapter>.Instance);
+        socket.Object.SessionInfo.McUuid = Guid.NewGuid().ToString("N");
+        socket.Object.SessionInfo.SellAll = true;
+        var settings = new FlipSettings { ModSettings = new(), AllowedFinders = enabled };
+        typeof(MinecraftSocket).GetProperty(nameof(MinecraftSocket.sessionLifesycle)).SetValue(socket.Object,
+            new ModSessionLifesycle(socket.Object) { FlipSettings = SelfUpdatingValue<FlipSettings>.CreateNoUpdate(settings) });
+        // checking for changes of the item fails at once instead of waiting for a database
+        HypixelContext.ConnectionFactory = _ => throw new InvalidOperationException("no database in tests");
+        try
+        {
+            return (await new FullAfVersionAdapter(socket.Object).GetPrice(player.Object,
+                (new() { ItemName = "Hyperion", Tag = "HYPERION" }, new() { Median = 20_000_000 }), Guid.NewGuid().ToString(), null)).value;
+        }
+        finally
+        {
+            HypixelContext.ConnectionFactory = null;
+        }
     }
 
     private static (FullAfVersionAdapter Adapter, SessionInfo Session) CreateAdapter(IProxyApi proxy, string account)

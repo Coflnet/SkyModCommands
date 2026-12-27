@@ -16,14 +16,15 @@ namespace Coflnet.Sky.Commands.MC
         private SessionInfo SessionInfo;
 
         private DateTime LastVerificationRequest = default;
+        /// <summary>The session got a new handler because another account was authorized</summary>
+        private bool IsReplaced => socket.sessionLifesycle?.VerificationHandler != this;
 
-        public Activity ConSpan { get; }
+        public Activity ConSpan => socket.ConSpan;
 
         public VerificationHandler(MinecraftSocket socket)
         {
             this.socket = socket;
             SessionInfo = socket.SessionInfo;
-            ConSpan = socket.ConSpan;
         }
 
 
@@ -54,7 +55,7 @@ namespace Coflnet.Sky.Commands.MC
             using var verificationSpan = socket.CreateActivity("VerificationCheck", ConSpan);
             while (string.IsNullOrEmpty(SessionInfo.McUuid))
                 await Task.Delay(500).ConfigureAwait(false);
-            if (accountInfo?.UserId == null)
+            if (accountInfo?.UserId == null || IsReplaced)
                 return false;
             var mcUuid = SessionInfo.McUuid;
             var userId = accountInfo.UserId.ToString();
@@ -68,7 +69,7 @@ namespace Coflnet.Sky.Commands.MC
                 _ = socket.TryAsyncTimes(async () =>
                 {
                     var connected = await socket.GetService<McAccountService>().ConnectAccount(userId, mcUuid);
-                    if (connected.IsConnected)
+                    if (connected.IsConnected || IsReplaced)
                         return;
                     SessionInfo.VerifiedMc = false;
                     accountInfo.McIds.Remove(mcUuid);
@@ -98,6 +99,8 @@ namespace Coflnet.Sky.Commands.MC
                 await Task.Delay(800).ConfigureAwait(false);
                 verificationSpan.Log($"failed {userId} {mcUuid} {mcUuid is null}");
             }
+            if (IsReplaced)
+                return false;
             if (connect == null || connect.Code == 0)
             {
                 socket.Log("could not get connect result");

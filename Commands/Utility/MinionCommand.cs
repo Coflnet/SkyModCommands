@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Coflnet.Sky.Bazaar.Client.Api;
+using Coflnet.Sky.Bazaar.Client.Model;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.ModCommands.Dialogs;
 using Coflnet.Sky.Sniper.Client.Api;
@@ -31,21 +32,34 @@ public class MinionCommand : ReadOnlyListCommand<MinionService.MinionEffect>
 
     protected override async Task<IEnumerable<MinionService.MinionEffect>> GetElements(MinecraftSocket socket, string val)
     {
-        var bazaarApi = socket.GetService<IBazaarApi>();
-        var sniper = socket.GetService<ISniperApi>();
-        var prices = new Dictionary<string, double>();
-        var sniperTask = sniper.ApiSniperPricesCleanGetAsync();
-        var bazaar = await bazaarApi.GetAllPricesAsync();
-        foreach (var item in bazaar)
-        {
-            prices[item.ProductId] = item.BuyPrice;
-        }
-        foreach (var item in await sniperTask)
-        {
-            prices[item.Key] = item.Value;
-        }
+        var sniperTask = socket.GetService<ISniperApi>().ApiSniperPricesCleanGetAsync();
+        var bazaar = await socket.GetService<IBazaarApi>().GetAllPricesAsync();
         var minionService = socket.GetService<MinionService>();
-        return minionService.GetCurrentEffects(prices).OrderByDescending(p=>p.profitPerDay).ToList();
+        return Evaluate(minionService, bazaar, await sniperTask);
+    }
+
+    /// <summary>
+    /// Products are valued at what instant selling them pays, upgrade materials at what instant buying them costs.
+    /// </summary>
+    internal static List<MinionService.MinionEffect> Evaluate(MinionService minionService, IEnumerable<ItemPrice> bazaar, Dictionary<string, long> sniper)
+    {
+        var sellPrices = bazaar.ToDictionary(i => i.ProductId, i => i.SellPrice);
+        var buyPrices = bazaar.Where(i => i.BuyPrice > 0).ToDictionary(i => i.ProductId, i => i.BuyPrice);
+        AddMissing(sellPrices, sniper);
+        AddMissing(buyPrices, sniper);
+        var craftCosts = minionService.GetCurrentEffects(buyPrices).ToDictionary(e => e.name, e => e.craftCostEst);
+        return minionService.GetCurrentEffects(sellPrices)
+            .Select(e => e with { craftCostEst = craftCosts[e.name] })
+            .OrderByDescending(e => e.profitPerDay).ToList();
+    }
+
+    // sniper also carries averaged bazaar values, those must not replace the live bazaar prices
+    private static void AddMissing(Dictionary<string, double> prices, Dictionary<string, long> sniper)
+    {
+        foreach (var item in sniper)
+        {
+            prices.TryAdd(item.Key, item.Value);
+        }
     }
 
     protected override string GetId(MinionService.MinionEffect elem)

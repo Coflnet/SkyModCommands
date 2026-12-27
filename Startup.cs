@@ -147,6 +147,8 @@ public class Startup
         services.AddSingleton<ActivityTrackingService>();
         services.AddSingleton<PlayerState.Client.Api.ITaskApi>(s =>
             new PlayerState.Client.Api.TaskApi(Configuration["PLAYERSTATE_BASE_URL"]));
+        services.AddSingleton<PlayerState.Client.Api.IItemsApi>(s =>
+            new PlayerState.Client.Api.ItemsApi(Configuration["PLAYERSTATE_BASE_URL"]));
         services.AddSingleton<RecommendationService>();
         services.AddSingleton<IMethodClaims, MethodClaims>();
         services.AddHostedService<ClaimListener>();
