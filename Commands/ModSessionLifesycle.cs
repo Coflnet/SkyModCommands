@@ -562,8 +562,9 @@ namespace Coflnet.Sky.Commands.MC
             _ = socket.TryAsyncTimes(async () =>
             {
                 socket.Dialog(db => db.MsgLine("You logged in with another account, reconnecting to load it"));
-                // the login is published before it is stored, an instant reconnect could load the old account again
-                await Task.Delay(500);
+                // SkySettings publishes the login before storing it and caches reads for 3 seconds,
+                // an earlier reconnect could load the old account again
+                await Task.Delay(TimeSpan.FromSeconds(4));
                 socket.Close();
             }, "switching account", 1);
             return true;

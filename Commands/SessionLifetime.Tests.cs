@@ -226,7 +226,7 @@ public class SessionLifetimeTests
         ReceiveUserId("6");
 
         lifesycle.UserId.Value.Should().Be("5", "settings, tier and subscriptions of this connection belong to that account");
-        for (int i = 0; i < 100 && socket.ConSpan.GetTagItem("force close") == null; i++)
+        for (int i = 0; i < 300 && socket.ConSpan.GetTagItem("force close") == null; i++)
             await Task.Delay(50);
         socket.ConSpan.GetTagItem("force close").Should().Be(true, "the mod reconnects and loads the new account");
         socket.Messages.SelectMany(m => m).Should().ContainSingle(p => p.text.Contains("another account"));
