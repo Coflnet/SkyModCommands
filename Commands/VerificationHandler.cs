@@ -16,8 +16,6 @@ namespace Coflnet.Sky.Commands.MC
         private SessionInfo SessionInfo;
 
         private DateTime LastVerificationRequest = default;
-        /// <summary>The session got a new handler because another account was authorized</summary>
-        private bool IsReplaced => socket.sessionLifesycle?.VerificationHandler != this;
 
         public Activity ConSpan => socket.ConSpan;
 
@@ -55,7 +53,7 @@ namespace Coflnet.Sky.Commands.MC
             using var verificationSpan = socket.CreateActivity("VerificationCheck", ConSpan);
             while (string.IsNullOrEmpty(SessionInfo.McUuid))
                 await Task.Delay(500).ConfigureAwait(false);
-            if (accountInfo?.UserId == null || IsReplaced)
+            if (accountInfo?.UserId == null)
                 return false;
             var mcUuid = SessionInfo.McUuid;
             var userId = accountInfo.UserId.ToString();
@@ -69,7 +67,7 @@ namespace Coflnet.Sky.Commands.MC
                 _ = socket.TryAsyncTimes(async () =>
                 {
                     var connected = await socket.GetService<McAccountService>().ConnectAccount(userId, mcUuid);
-                    if (connected.IsConnected || IsReplaced)
+                    if (connected.IsConnected)
                         return;
                     SessionInfo.VerifiedMc = false;
                     accountInfo.McIds.Remove(mcUuid);
@@ -99,8 +97,6 @@ namespace Coflnet.Sky.Commands.MC
                 await Task.Delay(800).ConfigureAwait(false);
                 verificationSpan.Log($"failed {userId} {mcUuid} {mcUuid is null}");
             }
-            if (IsReplaced)
-                return false;
             if (connect == null || connect.Code == 0)
             {
                 socket.Log("could not get connect result");

@@ -229,6 +229,7 @@ namespace Coflnet.Sky.Commands.MC
                 if (UserId.Value != default)
                     Console.WriteLine("UserId was recovered");
             }
+            UserId.ShouldPreventUpdate = ReconnectForOtherAccount;
             if (UserId.Value == default)
             {
                 using var waitLogin = socket.CreateActivity("waitLogin", ConSpan);
@@ -242,7 +243,6 @@ namespace Coflnet.Sky.Commands.MC
             else
             {
                 using var sub2SettingsSpan = socket.CreateActivity("sub2Settings", ConSpan);
-                FollowAccountSwitch(UserId);
                 await SubToSettings(UserId);
             }
             if (AbortIfDisposed())
@@ -552,28 +552,21 @@ namespace Coflnet.Sky.Commands.MC
         public bool IsSignedOut => AccountUserId == null;
 
         /// <summary>
-        /// Loads the other account when one is authorized for a connection that is already signed in
+        /// Everything loaded for a connection belongs to one account, so a login with another one is not applied to it.
+        /// The connection is closed instead, the mod reconnects and loads the new account
         /// </summary>
-        internal void FollowAccountSwitch(SelfUpdatingValue<string> userId)
+        internal bool ReconnectForOtherAccount(string userId)
         {
-            userId.OnChange += newUser =>
+            if (userId == null || IsSignedOut || userId == AccountUserId)
+                return false;
+            _ = socket.TryAsyncTimes(async () =>
             {
-                if (newUser != null && newUser != AccountUserId)
-                    Task.Run(() => SubToSettings(newUser));
-            };
-        }
-
-        /// <summary>
-        /// Verification, tier, welcome and autotip belong to the previous account
-        /// </summary>
-        private void LeaveAccount(string userId)
-        {
-            VerificationHandler = new VerificationHandler(socket);
-            SessionInfo.VerifiedMc = false;
-            SessionInfo.MinecraftUuids = new();
-            SessionInfo.SentWelcome = false;
-            TierManager?.InvalidateCache();
-            UnregisterAutotip(userId);
+                socket.Dialog(db => db.MsgLine("You logged in with another account, reconnecting to load it"));
+                // the login is published before it is stored, an instant reconnect could load the old account again
+                await Task.Delay(500);
+                socket.Close();
+            }, "switching account", 1);
+            return true;
         }
 
         /// <summary>
@@ -1005,8 +998,6 @@ namespace Coflnet.Sky.Commands.MC
             });
             Activity.Current.Log("got settings");
             var createdAccountInfo = await LoadValue<AccountInfo>(userId, "accountInfo", () => new AccountInfo() { UserId = userId });
-            if (AccountInfo?.Value?.UserId is { } previous && previous != userId)
-                LeaveAccount(previous);
             ReplaceValue(ref AccountInfo, createdAccountInfo);
             if (AbortIfDisposed())
                 return;
@@ -1042,8 +1033,6 @@ namespace Coflnet.Sky.Commands.MC
                 "agreement acceptance prompt",
                 1);
             Activity.Current.Log("updated accountInfo");
-            if (AccountInfo != createdAccountInfo)
-                return; // another account was authorized meanwhile
             ReplaceValue(ref AccountSettings, await accountSettingsTask);
             if (AbortIfDisposed())
                 return;
@@ -1320,8 +1309,6 @@ namespace Coflnet.Sky.Commands.MC
                 span?.Log("socket is closed");
                 return;
             }
-            if (AccountInfo?.Value is { } current && current.UserId != info.UserId)
-                return; // another account was authorized meanwhile
             try
             {
 
@@ -2205,24 +2192,21 @@ namespace Coflnet.Sky.Commands.MC
             await FlipProcessor.ProcessFlip(flip);
         }
 
-        private void UnregisterAutotip(string userId)
-        {
-            try
-            {
-                socket.GetService<AutotipService>()?.UnregisterConnection(userId);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Failed to unregister from autotip service: {ex.Message}");
-            }
-        }
-
         public void Dispose()
         {
             QueueRealizedProfit();
             disposed = true;
             sessionCts.Cancel();
-            UnregisterAutotip(UserId?.Value);
+            // Unregister from autotip service
+            try
+            {
+                var autotipService = socket.GetService<AutotipService>();
+                autotipService?.UnregisterConnection(UserId?.Value);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Failed to unregister from autotip service: {ex.Message}");
+            }
 
             // Unregister from proxy service, sockets that never logged in were never registered
             try

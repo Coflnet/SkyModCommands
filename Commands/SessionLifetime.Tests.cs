@@ -1,11 +1,7 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
-using System.Net.Http;
-using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
@@ -19,7 +15,6 @@ using Coflnet.Sky.Settings.Client.Api;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Moq.Protected;
 using Newtonsoft.Json;
 using NUnit.Framework;
 using static Coflnet.Sky.ModCommands.Tests.ModSessionLifesycleTests;
@@ -219,112 +214,39 @@ public class SessionLifetimeTests
 
     [TestCase("5", Description = "signed in when the mod connected")]
     [TestCase(null, Description = "signed in later on")]
-    public async Task AuthorizingAnotherAccountLoadsItOnTheSameConnection(string userOnConnect)
+    public async Task AuthorizingAnotherAccountClosesTheConnection(string userOnConnect)
     {
-        OverrideEmptySettings(userOnConnect);
+        var api = OverrideEmptySettings(userOnConnect);
         lifesycle.SkipAccountInfoUpdate = true;
         lifesycle.LoginPromptDelay = (_, token) => Task.Delay(Timeout.Infinite, token);
         lifesycle.LoginOriginDelay = (_, token) => Task.Delay(Timeout.Infinite, token);
         await IgnoreFailure(lifesycle.SetupConnectionSettings(StringId));
-        if (userOnConnect == null)
-            ReceiveUserId("5");
-        await WaitForAccount("5");
-        socket.SessionInfo.VerifiedMc = true;
-        socket.SessionInfo.MinecraftUuids = ["alt of the previous account"];
-        socket.SessionInfo.SentWelcome = true;
-        var autotipConnections = RegisterForAutotip();
+        ReceiveUserId("5");
 
         ReceiveUserId("6");
 
-        await WaitForAccount("6");
-        lifesycle.UserId.Value.Should().Be("6");
-        socket.SessionInfo.VerifiedMc.Should().BeFalse("the other account did not verify this minecraft account");
-        socket.SessionInfo.MinecraftUuids.Should().BeEmpty();
-        socket.SessionInfo.SentWelcome.Should().BeFalse("the other account is greeted as well");
-        autotipConnections.Should().NotContainKey("5", "the socket would be tipped for twice");
-        socket.ConSpan.GetTagItem("force close").Should().BeNull();
-        lifesycle.Dispose();
-    }
-
-    [Test]
-    public async Task PendingVerificationOfThePreviousAccountDoesNotReachTheNewOne()
-    {
-        var api = OverrideEmptySettings();
-        var response = new TaskCompletionSource<HttpResponseMessage>();
-        OverrideMcAccounts(response.Task);
-        socket.SessionInfo.McUuid = "mcOfPrevious";
-        lifesycle.SkipAccountInfoUpdate = true;
-        lifesycle.AccountUpdate = info => info.UserId == "5" ? lifesycle.VerificationHandler.CheckVerificationStatus(info) : Task.CompletedTask;
-        var previousSetup = lifesycle.SubscribeSettings("5");
-        await WaitForAccount("5");
-        await IgnoreFailure(lifesycle.SubscribeSettings("6"));
-        var settings = lifesycle.AccountSettings;
-
-        response.SetResult(new(HttpStatusCode.OK) { Content = new StringContent("{\"code\":1,\"isConnected\":true}") });
-        await IgnoreFailure(previousSetup);
-
-        socket.SessionInfo.VerifiedMc.Should().BeFalse("only the previous account is verified");
-        api.Verify(a => a.UpdateSettingAsync("6", "accountInfo", It.Is<string>(v => v.Contains("mcOfPrevious")), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
-        settings.Should().NotBeNull();
-        lifesycle.AccountSettings.Should().BeSameAs(settings);
-        lifesycle.Dispose();
-    }
-
-    [Test]
-    public async Task LateUpdateOfThePreviousAccountDoesNotReplaceTheNewOne()
-    {
-        var current = new AccountInfo { UserId = "600" };
-        var traced = new TracedSocket();
-        var session = new ExposedLifecycle(traced)
-        {
-            UserId = SelfUpdatingValue<string>.CreateNoUpdate("600"),
-            AccountInfo = SelfUpdatingValue<AccountInfo>.CreateNoUpdate(current),
-            TierManager = Mock.Of<IAccountTierManager>()
-        };
-        traced.SetLifecycle(session);
-
-        await session.ApplyAccountInfo(new AccountInfo { UserId = "500" });
-
-        session.AccountInfo.Value.Should().BeSameAs(current);
-        session.Dispose();
-    }
-
-    private static void OverrideMcAccounts(Task<HttpResponseMessage> response)
-    {
-        var handler = new Mock<HttpMessageHandler>();
-        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync", ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>()).Returns(response);
-        var service = new McAccountService();
-        SetField(service, "mcAccountClient", new RestSharp.RestClient(new HttpClient(handler.Object) { BaseAddress = new("http://mcconnect") }));
-        DiHandler.OverrideService<McAccountService, McAccountService>(service);
-    }
-
-    /// <summary>The constructor needs a database</summary>
-    private ConcurrentDictionary<string, IMinecraftSocket> RegisterForAutotip()
-    {
-        var connections = new ConcurrentDictionary<string, IMinecraftSocket>();
-        var service = (AutotipService)RuntimeHelpers.GetUninitializedObject(typeof(AutotipService));
-        SetField(service, "activeConnections", connections);
-        SetField(service, "logger", NullLogger<AutotipService>.Instance);
-        DiHandler.OverrideService<AutotipService, AutotipService>(service);
-        service.RegisterConnection(socket);
-        connections.Should().ContainKey("5");
-        return connections;
-    }
-
-    private static void SetField(object target, string name, object value) =>
-        target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).SetValue(target, value);
-
-    private async Task WaitForAccount(string userId)
-    {
-        for (int i = 0; i < 100 && lifesycle.LoadedAccount != userId; i++)
+        lifesycle.UserId.Value.Should().Be("5", "settings, tier and subscriptions of this connection belong to that account");
+        for (int i = 0; i < 100 && socket.ConSpan.GetTagItem("force close") == null; i++)
             await Task.Delay(50);
-        lifesycle.LoadedAccount.Should().Be(userId);
+        socket.ConSpan.GetTagItem("force close").Should().Be(true, "the mod reconnects and loads the new account");
+        socket.Messages.SelectMany(m => m).Should().ContainSingle(p => p.text.Contains("another account"));
+        api.Verify(a => a.GetSettingWithHttpInfoAsync("6", It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        lifesycle.Dispose();
+    }
+
+    [TestCase("5")]
+    [TestCase(null)]
+    public void SameAccountAndLogoutKeepTheConnection(string userId)
+    {
+        lifesycle.UserId = SelfUpdatingValue<string>.CreateNoUpdate("5");
+
+        lifesycle.ReconnectForOtherAccount(userId).Should().BeFalse();
     }
 
     /// <summary>Changes the user id the way the settings subscription does, which is internal to the shared library</summary>
     private void ReceiveUserId(string userId) =>
         typeof(SelfUpdatingValue<string>)
-            .GetMethod("Receive", BindingFlags.Instance | BindingFlags.NonPublic)
+            .GetMethod("Receive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
             .Invoke(lifesycle.UserId, [int.MaxValue, userId]);
 
     /// <summary>The rest of the setup needs services which are irrelevant here</summary>
@@ -500,13 +422,7 @@ public class SessionLifetimeTests
                 LoadedFlipSettings = flipSettings;
             return loaded;
         }
-        public Func<AccountInfo, Task> AccountUpdate { get; set; } = _ => Task.CompletedTask;
-        public string LoadedAccount { get; private set; }
-        protected override Task UpdateAccountInfo(AccountInfo info)
-        {
-            LoadedAccount = info.UserId;
-            return SkipAccountInfoUpdate ? AccountUpdate(info) : base.UpdateAccountInfo(info);
-        }
+        protected override Task UpdateAccountInfo(AccountInfo info) => SkipAccountInfoUpdate ? Task.CompletedTask : base.UpdateAccountInfo(info);
         public ExposedLifecycle(MinecraftSocket socket) : base(socket) { }
         public Action OnRecordLoginOrigin { get; set; }
         public Task SubscribeSettings(string userId) => SubToSettings(userId);
