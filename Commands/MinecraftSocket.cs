@@ -433,6 +433,8 @@ namespace Coflnet.Sky.Commands.MC;
                 }
                 catch (Exception e)
                 {
+                    if (IsClosed)
+                        return;
                     Error(e, "failed to setup connection");
                     SendMessage(new DialogBuilder().CoflCommand<ReportCommand>("Whoops, we are very sorry but the connection setup failed. If this persists please click this message to create a report.", "failed to setup connection", "create a report"));
                 }
@@ -526,6 +528,10 @@ namespace Coflnet.Sky.Commands.MC;
                         Error(e, errorMessage + $" | run {i}");
                         if (i >= times - 1) // last fail
                             Dialog(db => db.MsgLine(e.Message).AsRed());
+                    }
+                    catch (OperationCanceledException) when (IsClosed)
+                    {
+                        return; // the session ended while waiting
                     }
                     catch (Exception e)
                     {

@@ -94,6 +94,7 @@ public class AccountTierManagerSlotTests
             .ReturnsAsync([new OwnershipAccess(productSlug: "premium_plus", expiresAt: DateTime.UtcNow.AddDays(1),
                 ownerId: "7", slotId: 1, minecraftUuid: minecraft)]);
         var socket = new Mock<IMinecraftSocket>();
+        socket.SetupGet(s => s.sessionLifesycle).Returns(CreateLifecycle());
         socket.SetupGet(s => s.SessionInfo).Returns(new SessionInfo { McUuid = minecraft, ConnectionId = "current" });
         socket.SetupGet(s => s.AccountInfo).Returns(new AccountInfo { Tier = AccountTier.NONE });
         socket.Setup(s => s.GetService<IUserApi>()).Returns(payments.Object);
@@ -134,6 +135,7 @@ public class AccountTierManagerSlotTests
         DiHandler.OverrideService<SettingsService, SettingsService>(
             new SettingsService(Mock.Of<IConfiguration>(), NullLogger<SettingsService>.Instance, settingsApi.Object));
         var socket = new Mock<IMinecraftSocket>();
+        socket.SetupGet(s => s.sessionLifesycle).Returns(CreateLifecycle());
         socket.SetupGet(s => s.SessionInfo).Returns(new SessionInfo { ConnectionId = "c" });
         Task running = Task.CompletedTask;
         socket.Setup(s => s.TryAsyncTimes(It.IsAny<Func<Task>>(), It.IsAny<string>(), It.IsAny<int>()))
@@ -152,6 +154,50 @@ public class AccountTierManagerSlotTests
 
         typeof(AccountTierManager).GetField("activeSessions", BindingFlags.NonPublic | BindingFlags.Instance)
             .GetValue(manager).Should().BeNull();
+    }
+
+    [Test]
+    public async Task ActiveSessionsAreLoadedOnceTheSettingsStoreIsBack()
+    {
+        var storeIsDown = true;
+        var settingsApi = new Mock<ISettingsApi>();
+        settingsApi.Setup(api => api.GetSettingWithHttpInfoAsync("42", "activeSessions", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => storeIsDown
+                ? throw new Exception("redis is restarting")
+                : new Coflnet.Sky.Settings.Client.Client.ApiResponse<string>(HttpStatusCode.OK, JsonConvert.SerializeObject(new ActiveSessions())));
+        DiHandler.OverrideService<SettingsService, SettingsService>(
+            new SettingsService(Mock.Of<IConfiguration>(), NullLogger<SettingsService>.Instance, settingsApi.Object));
+        var lifecycle = CreateLifecycle();
+        lifecycle.LoadRetryDelay = (_, _) =>
+        {
+            storeIsDown = false;
+            return Task.CompletedTask;
+        };
+        var socket = new Mock<IMinecraftSocket>();
+        socket.SetupGet(s => s.sessionLifesycle).Returns(lifecycle);
+        socket.SetupGet(s => s.SessionInfo).Returns(new SessionInfo { ConnectionId = "c" });
+        Task running = Task.CompletedTask;
+        socket.Setup(s => s.TryAsyncTimes(It.IsAny<Func<Task>>(), It.IsAny<string>(), It.IsAny<int>()))
+            .Returns((Func<Task> action, string _, int _) =>
+            {
+                running = action();
+                return Task.CompletedTask.ConfigureAwait(false);
+            });
+        var auth = new Mock<IAuthUpdate>();
+        var manager = new AccountTierManager(socket.Object, auth.Object);
+
+        auth.Raise(a => a.OnLogin += null, this, "42");
+        await running.WaitAsync(TimeSpan.FromSeconds(10));
+
+        ((SelfUpdatingValue<ActiveSessions>)typeof(AccountTierManager)
+            .GetField("activeSessions", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(manager)).Value.Should().NotBeNull();
+    }
+
+    private static ModSessionLifesycle CreateLifecycle()
+    {
+        DiHandler.OverrideService<IFlipTrackingService, IFlipTrackingService>(Mock.Of<IFlipTrackingService>());
+        DiHandler.OverrideService<IDelayExemptList, IDelayExemptList>(new DelayExemptionList());
+        return new ModSessionLifesycle(new Coflnet.Sky.ModCommands.Tests.ModSessionLifesycleTests.TestSocket());
     }
 
     [Test]
@@ -179,6 +225,7 @@ public class AccountTierManagerSlotTests
         DiHandler.OverrideService<SettingsService, SettingsService>(
             new SettingsService(Mock.Of<IConfiguration>(), NullLogger<SettingsService>.Instance, settingsApi.Object));
         var socket = new Mock<IMinecraftSocket>();
+        socket.SetupGet(s => s.sessionLifesycle).Returns(CreateLifecycle());
         socket.SetupGet(s => s.SessionInfo).Returns(new SessionInfo { ConnectionId = "c" });
         var running = new List<Task>();
         socket.Setup(s => s.TryAsyncTimes(It.IsAny<Func<Task>>(), It.IsAny<string>(), It.IsAny<int>()))

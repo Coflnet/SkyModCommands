@@ -67,9 +67,10 @@ public class AccountTierManager : IAccountTierManager
     private void LoginNotification_OnLogin(object? sender, string userId)
     {
         this.userId = userId;
+        var session = socket.sessionLifesycle; // cleared when the connection closes
         socket.TryAsyncTimes(async () =>
         {
-            var created = await SelfUpdatingValue<ActiveSessions>.Create(userId, "activeSessions", () => new ActiveSessions());
+            var created = await session.LoadValue<ActiveSessions>(userId, "activeSessions", () => new ActiveSessions());
             if (Disposed)
             {
                 // the manager was disposed while loading, nobody else would release the subscription

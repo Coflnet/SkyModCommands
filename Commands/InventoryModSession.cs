@@ -25,7 +25,7 @@ public class InventoryModSession : ModSessionLifesycle
     {
         if (IsReleased)
             return;
-        var settings = await SelfUpdatingValue<PrivacySettings>.Create(val, "privacySettings", () =>
+        var settings = await LoadValue<PrivacySettings>(val, "privacySettings", () =>
         {
             return Shared.PrivacySettings.Default;
         });
