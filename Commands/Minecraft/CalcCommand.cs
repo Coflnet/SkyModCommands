@@ -130,7 +130,7 @@ public class CalcCommand : McCommand
             if (amount < 0 || amount > long.MaxValue) throw new FormatException("Tax amounts must be between zero and Int64.MaxValue.");
             // Split the shared auction estimate into its listing tier and remaining claiming fee.
             var tierAmount = (long)amount;
-            var listingRate = tierAmount >= 100000000 ? 2.5m : tierAmount > 10000000 ? 2m : 1m;
+            var listingRate = (decimal)AhTaxCommand.GetListingRate(tierAmount);
             var totalRate = (decimal)FlipInstance.GetFeeRateForStartingBid(tierAmount, now);
             var rate = name switch
             {
