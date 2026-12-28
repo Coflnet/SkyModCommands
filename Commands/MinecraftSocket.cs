@@ -287,6 +287,7 @@ namespace Coflnet.Sky.Commands.MC;
             Commands.Add<ReplayFlips>();
             Commands.Add<NECCommand>();
             Commands.Add<AhTaxCommand>("t");
+            Commands.Add<CalcCommand>();
             Commands.Add<HotkeyCommand>();
             Commands.Add<KeyBindCommand>();
             Commands.Add<NetworthCommand>();
