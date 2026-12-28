@@ -105,6 +105,7 @@ public class SessionReviewFixesTests
 
         session.UserId.Value.Should().Be("5");
         previous.Value.Should().BeNull("the replaced value is disposed");
+        session.UserId.ShouldPreventUpdate("6").Should().BeTrue("another account needs a new connection here as well");
     }
 
     [Test]

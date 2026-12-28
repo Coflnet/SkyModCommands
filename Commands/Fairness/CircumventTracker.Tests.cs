@@ -54,6 +54,19 @@ public class CircumventTrackerTests
     }
 
     [Test]
+    public void AuctionsFromTheDatabaseCanBeMarked()
+    {
+        var auction = new SaveAuction { ItemName = "Hyperion" };
+
+        CircumventTracker.MarkAsUsFlip(auction);
+        Assert.That(auction.Context, Is.Null, "there is no name to mark");
+
+        ModSessionLifesycle.AddNameSuffix(auction, "!");
+        CircumventTracker.MarkAsUsFlip(auction);
+        Assert.That(auction.Context["cname"], Is.EqualTo("Hyperion" + McColorCodes.GRAY + "-us"));
+    }
+
+    [Test]
     public void ExcludedAuctionFilterTranslatesToSql()
     {
         var options = new DbContextOptionsBuilder<HypixelContext>()

@@ -7,6 +7,7 @@ using Cassandra;
 using Cassandra.Data.Linq;
 using Cassandra.Mapping;
 using Coflnet.Core;
+using Coflnet.Sky.Commands.MC;
 using Microsoft.Extensions.Logging;
 
 #nullable enable
@@ -98,6 +99,9 @@ public class ApiKeyService
     /// <returns>The generated API key</returns>
     public async Task<string> GenerateApiKey(string userId, string minecraftUuid, string profileId, string minecraftName)
     {
+        if (!VerifiedModAccount.IsUserId(userId))
+            throw new ArgumentException("API keys need a signed in owner", nameof(userId));
+
         try
         {
             // Generate a secure API key
@@ -132,13 +136,13 @@ public class ApiKeyService
     /// Retrieves API key information by key
     /// </summary>
     /// <param name="key">The API key</param>
-    /// <returns>The API key information or null if not found</returns>
+    /// <returns>The API key information or null if not found or the key has no owner</returns>
     public async Task<ApiKey?> GetApiKeyInfo(string key)
     {
         try
         {
             var result = await apiKeyTable.Where(k => k.Key == key).FirstOrDefault().ExecuteAsync();
-            return result;
+            return VerifiedModAccount.IsUserId(result?.UserId) ? result : null;
         }
         catch (Exception ex)
         {

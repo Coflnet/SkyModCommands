@@ -7,8 +7,12 @@ using Coflnet.Sky.Commands.Shared;
 
 namespace Coflnet.Sky.Commands.MC;
 
+[CommandDescription("Share one of your items with another player",
+    "Usage: /cofl shareitem <player>",
+    "They get it as a DM in the cofl chat")]
 public class ShareItemCommand : ItemSelectCommand<ShareItemCommand>
 {
+    public override bool IsPublic => true;
     public override async Task Execute(MinecraftSocket socket, string arguments)
     {
         var args = arguments.Trim('"').Split(' ');

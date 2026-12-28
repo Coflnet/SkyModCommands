@@ -315,15 +315,9 @@ public class SellConfigCommand : ArgumentsCommand
         }
     }
 
-    private void RemoveBaseConfig(List<ListEntry> whiteList)
+    internal static void RemoveBaseConfig(List<ListEntry> list)
     {
-        foreach (var item in whiteList.ToList())
-        {
-            if (item.Tags?.Contains("from BaseConfig") ?? false)
-            {
-                whiteList.Remove(item);
-            }
-        }
+        list?.RemoveAll(item => item.Tags?.Contains("from BaseConfig") == true);
     }
 
     public static string GetKeyFromname(string name)

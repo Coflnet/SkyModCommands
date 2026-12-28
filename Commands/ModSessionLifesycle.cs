@@ -19,6 +19,7 @@ using Coflnet.Sky.ModCommands.Tutorials;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using RestSharp;
 using WebSocketSharp;
@@ -85,6 +86,14 @@ namespace Coflnet.Sky.Commands.MC
         internal static readonly TimeSpan LoginPromptMaxDuration = TimeSpan.FromHours(1);
         internal Func<TimeSpan, CancellationToken, Task> LoginPromptDelay { get; set; } = (delay, token) => Task.Delay(delay, token);
         private volatile bool loginPromptsStopped;
+        /// <summary>
+        /// Has to stay well below the expiry in <see cref="ModLoginOrigin.Record"/> so a failed refresh can be made up for
+        /// </summary>
+        internal static readonly TimeSpan LoginOriginRefreshInterval = TimeSpan.FromMinutes(10);
+        internal Func<TimeSpan, CancellationToken, Task> LoginOriginDelay { get; set; } = (delay, token) => Task.Delay(delay, token);
+        private string loginOriginIp;
+        private const int MaxLoadAttempts = 10;
+        internal Func<TimeSpan, CancellationToken, Task> LoadRetryDelay { get; set; } = (delay, token) => Task.Delay(delay, token);
 
         public TimeSpan CurrentDelay => DelayHandler?.CurrentDelay ?? MC.DelayHandler.DefaultDelay;
         public TimeSpan MacroDelay => DelayHandler?.MacroDelay ?? default;
@@ -200,13 +209,13 @@ namespace Coflnet.Sky.Commands.MC
                 SendPing();
             }, null, TimeSpan.FromSeconds(59), TimeSpan.FromSeconds(59));
             this.TierManager = new AccountTierManager(socket, this);
-            ReplaceValue(ref UserId, await SelfUpdatingValue<string>.Create(stringId, "userId"));
+            ReplaceValue(ref UserId, await LoadValue<string>(stringId, "userId"));
             if (AbortIfDisposed())
                 return;
-            if (UserId.Value == null)
-                await socket.TryAsyncTimes(async () => await ModLoginOrigin.Record(socket.GetService<SettingsService>().Con?.GetDatabase(),
-                    stringId, loginId, await socket.GetLoginOriginIp()), "recording mod login origin", 1);
+            await RefreshLoginOrigin(stringId);
+            _ = KeepLoginOriginRecorded(stringId);
             _ = socket.TryAsyncTimes(() => SendLoginPromptMessage(stringId), "login prompt");
+            _ = socket.TryAsyncTimes(() => new WinterSaleReminder(socket, TierManager.GetCurrentCached).Run(SessionToken), "winter sale reminder", 1);
             if (MinecraftSocket.IsDevMode)
             {
                 SendMessage(COFLNET + "You are in dev mode, login link would be " + GetAuthLink(stringId));
@@ -214,17 +223,20 @@ namespace Coflnet.Sky.Commands.MC
             }
             if (UserId.Value == default)
             {
-                ReplaceValue(ref UserId, await SelfUpdatingValue<string>.Create(stringId, "userId"));
+                ReplaceValue(ref UserId, await LoadValue<string>(stringId, "userId"));
                 if (AbortIfDisposed())
                     return;
                 if (UserId.Value != default)
                     Console.WriteLine("UserId was recovered");
             }
+            UserId.ShouldPreventUpdate = ReconnectForOtherAccount;
             if (UserId.Value == default)
             {
                 using var waitLogin = socket.CreateActivity("waitLogin", ConSpan);
                 waitLogin.Log(GetAuthLink(stringId));
                 UserId.OnChange += (newset) => Task.Run(async () => await SubToSettings(newset));
+                // OnChange runs before the value is replaced, a logout would still look logged in
+                UserId.AfterChange += _ => Task.Run(() => RefreshLoginOrigin(stringId));
                 await SetupSignedOutSettings(stringId);
                 await SubscribeToPlayerEvents();
             }
@@ -332,6 +344,26 @@ namespace Coflnet.Sky.Commands.MC
                 return false;
             ReleaseResources();
             return true;
+        }
+
+        /// <summary>
+        /// Loads a value the session can't work without. Retries for a few minutes, because nothing repeats the setup
+        /// and a short outage of the settings store would leave the connection broken until the user reconnects
+        /// </summary>
+        internal virtual async Task<SelfUpdatingValue<T>> LoadValue<T>(string id, string key, Func<T> defaultGetter = null)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await SelfUpdatingValue<T>.Create(id, key, defaultGetter);
+                }
+                catch (Exception e) when (attempt < MaxLoadAttempts && !IsReleased)
+                {
+                    ConSpan.Log($"loading {key} failed, attempt {attempt}: {e.Message}");
+                }
+                await LoadRetryDelay(TimeSpan.FromSeconds(10), sessionCts.Token);
+            }
         }
 
         /// <summary>
@@ -445,6 +477,40 @@ namespace Coflnet.Sky.Commands.MC
             }
         }
 
+        /// <summary>
+        /// Login links stay valid for the whole connection, so the origin they are matched against must not expire before.
+        /// Keeps running while logged in because the user can log out without reconnecting.
+        /// </summary>
+        private async Task KeepLoginOriginRecorded(string stringId)
+        {
+            try
+            {
+                while (!IsReleased)
+                {
+                    await LoginOriginDelay(LoginOriginRefreshInterval, sessionCts.Token).ConfigureAwait(false);
+                    await RefreshLoginOrigin(stringId);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // session ended
+            }
+        }
+
+        private async Task RefreshLoginOrigin(string stringId)
+        {
+            if (IsLoggedIn() || IsReleased)
+                return;
+            await socket.TryAsyncTimes(() => RecordLoginOrigin(stringId), "recording mod login origin", 1);
+        }
+
+        internal virtual async Task RecordLoginOrigin(string stringId)
+        {
+            // the address of a connection can't change, its proxy may no longer be resolvable later on
+            loginOriginIp ??= await socket.GetLoginOriginIp();
+            await ModLoginOrigin.Record(socket.GetService<SettingsService>().Con?.GetDatabase(), stringId, loginId, loginOriginIp);
+        }
+
         private bool IsLoggedIn() => UserId?.Value != null;
 
         private bool ShouldKeepPrompting() => !IsLoggedIn() && !disposed && !loginPromptsStopped;
@@ -484,6 +550,25 @@ namespace Coflnet.Sky.Commands.MC
         /// True when no account is attached to this session, the same condition under which <see cref="MinecraftSocket.UserId"/> throws
         /// </summary>
         public bool IsSignedOut => AccountUserId == null;
+
+        /// <summary>
+        /// Everything loaded for a connection belongs to one account, so a login with another one is not applied to it.
+        /// The connection is closed instead, the mod reconnects and loads the new account
+        /// </summary>
+        internal bool ReconnectForOtherAccount(string userId)
+        {
+            if (userId == null || IsSignedOut || userId == AccountUserId)
+                return false;
+            _ = socket.TryAsyncTimes(async () =>
+            {
+                socket.Dialog(db => db.MsgLine("You logged in with another account, reconnecting to load it"));
+                // SkySettings publishes the login before storing it and caches reads for 3 seconds,
+                // an earlier reconnect could load the old account again
+                await Task.Delay(TimeSpan.FromSeconds(4));
+                socket.Close();
+            }, "switching account", 1);
+            return true;
+        }
 
         /// <summary>
         /// Uses the settings the mod instance opted to keep for a signed-out session, or the defaults
@@ -904,21 +989,18 @@ namespace Coflnet.Sky.Commands.MC
         {
             using var span = socket.CreateActivity("subToSettings", ConSpan);
             ConSpan.Log("subbing to settings of " + userId);
-            var flipSettingsTask = SelfUpdatingValue<FlipSettings>.Create(userId, "flipSettings", () => DefaultSettings);
-            var accountSettingsTask = SelfUpdatingValue<AccountSettings>.Create(userId, "accountSettings", () => new());
-            bool AbortSubToSettings()
+            var flipSettingsTask = LoadValue<FlipSettings>(userId, "flipSettings", () => DefaultSettings);
+            var accountSettingsTask = LoadValue<AccountSettings>(userId, "accountSettings", () => new());
+            // also covers values that arrive after the session ended or were never adopted because another load failed
+            sessionCts.Token.Register(() =>
             {
-                if (!AbortIfDisposed())
-                    return false;
-                // the values that are still being created have to be released as soon as they arrive
                 DisposeWhenDone(flipSettingsTask);
                 DisposeWhenDone(accountSettingsTask);
-                return true;
-            }
+            });
             Activity.Current.Log("got settings");
-            var createdAccountInfo = await SelfUpdatingValue<AccountInfo>.Create(userId, "accountInfo", () => new AccountInfo() { UserId = userId });
+            var createdAccountInfo = await LoadValue<AccountInfo>(userId, "accountInfo", () => new AccountInfo() { UserId = userId });
             ReplaceValue(ref AccountInfo, createdAccountInfo);
-            if (AbortSubToSettings())
+            if (AbortIfDisposed())
                 return;
             OnLogin?.Invoke(this, userId);
             RaiseValuesReplaced();
@@ -926,7 +1008,7 @@ namespace Coflnet.Sky.Commands.MC
             var createdSettings = await flipSettingsTask ??
                 throw new Exception("flipSettings is null");
             var oldSettings = Interlocked.Exchange(ref FlipSettings, createdSettings);
-            if (AbortSubToSettings())
+            if (AbortIfDisposed())
             {
                 oldSettings?.Dispose();
                 return;
@@ -953,12 +1035,12 @@ namespace Coflnet.Sky.Commands.MC
                 1);
             Activity.Current.Log("updated accountInfo");
             ReplaceValue(ref AccountSettings, await accountSettingsTask);
-            if (AbortSubToSettings())
+            if (AbortIfDisposed())
                 return;
             if (userId != null)
                 SubSessionToEventsFor(userId);
             await SubToUserCommands(userId);
-            if (AbortSubToSettings())
+            if (AbortIfDisposed())
                 return;
             _ = GuideSession.WarmOnConnect(socket);
             Activity.Current.Log("subbed to events");
@@ -969,7 +1051,7 @@ namespace Coflnet.Sky.Commands.MC
                 return;
             await OfferInstanceSettingsCopy();
             await socket.TryAsyncTimes(FilterState.SubToConfigChanges, "config subscribe");
-            if (AbortSubToSettings())
+            if (AbortIfDisposed())
                 return;
 
             // Register with autotip service
@@ -1012,6 +1094,14 @@ namespace Coflnet.Sky.Commands.MC
                 SubSessionToEventsFor(uuid, MayReceive);
         }
 
+        internal static string EventHover(object data, string link)
+        {
+            if (data is JObject obj && obj["hover"] is JValue { Type: JTokenType.String, Value: string hover }
+                && !string.IsNullOrWhiteSpace(hover))
+                return hover;
+            return string.IsNullOrEmpty(link) ? "Has no clickable link" : $"Will click on\n{link}";
+        }
+
         private void SubSessionToEventsFor(string val, Func<Task<bool>> mayReceive = null)
         {
             Console.WriteLine("subbing to events for" + val + " from " + SessionInfo.McName);
@@ -1042,7 +1132,7 @@ namespace Coflnet.Sky.Commands.MC
                     if (socket.Settings.ModSettings.PlaySoundOnOutbid)
                         socket.ModAdapter.SendSound("entity.experience_orb.pickup", 1);
                 }
-                SendMessage(COFLNET + onchange.Message, onchange.Link, string.IsNullOrEmpty(onchange.Link) ? "Has no clickable link" : $"Will click on\n{onchange.Link}");
+                SendMessage(COFLNET + onchange.Message, onchange.Link, EventHover(onchange.Data, onchange.Link));
             }, mayReceive);
             if (mayReceive == null)
                 Interlocked.Exchange(ref SessionInfo.EventBrokerUserSub, targetSub)?.Unsubscribe();
@@ -1193,7 +1283,8 @@ namespace Coflnet.Sky.Commands.MC
                     var backups = await BackupCommand.GetBackupList(socket);
                     var name = "Before last import";
                     backups.RemoveAll(b => b.Name == name);
-                    backups.Add(new BackupEntry() { Name = name, settings = current });
+                    var backup = await BackupCommand.WithoutPurchasedBase(socket.GetService<SettingsService>(), socket.UserId, current);
+                    backups.Add(new BackupEntry() { Name = name, settings = backup });
                     await BackupCommand.SaveBackupList(socket, backups);
 
                     if (AccountSettings.Value.LoadedConfig?.Name == null)
@@ -1292,6 +1383,10 @@ namespace Coflnet.Sky.Commands.MC
                 if (isSilentReconnect)
                     Console.WriteLine("silent reconnect for " + socket.SessionInfo.McName + " conid " + socket.SessionInfo.clientConId);
             }
+            catch (Exception) when (IsReleased)
+            {
+                span?.Log("connection closed during setup"); // its settings are disposed already
+            }
             catch (Exception e)
             {
                 socket.Error(e, "loading modsocket");
@@ -1302,9 +1397,8 @@ namespace Coflnet.Sky.Commands.MC
 
         /// <summary>
         /// Runs the shared connection setup for both freshly opened connections and silent reconnects.
-        /// Flip activation and flipper registration happen on both so flips keep flowing, while the user
-        /// facing onboarding (hello, welcome message, region routing/redirects, tutorial) only runs for
-        /// genuinely new connections so silent reconnects stay completely quiet.
+        /// Flip activation, flipper registration and region routing happen on both, while the user
+        /// facing onboarding (hello, welcome message, tutorial) only runs for genuinely new connections.
         /// </summary>
         private async Task SetupConnection(AccountInfo info, AccountTier tier, Activity span, bool isSilentReconnect)
         {
@@ -1321,12 +1415,14 @@ namespace Coflnet.Sky.Commands.MC
             else
                 span?.AddTag("autoStart", "false");
 
-            // A silent reconnect is the same client reconnecting: it has already been welcomed and routed to
-            // its region. Sending the welcome again is spammy, and re-running region routing would redirect
-            // it, spawning a fresh connection that shows the whole welcome once more. So stop here and keep
-            // silent reconnects quiet, the onboarding below is only for genuinely new connections.
+            // A silent reconnect is the same client reconnecting: it has already been welcomed, sending the
+            // welcome again is spammy. Region routing still runs, it does nothing on the right server, but a
+            // fresh connection misdetected as a reconnect lands on eu and would otherwise never reach us.
             if (isSilentReconnect)
+            {
+                await ApplyStoredRegionRouting(info, span);
                 return;
+            }
 
             SessionInfo.SentWelcome = true;
             await SendAuthorizedHello(info);
@@ -1615,24 +1711,6 @@ namespace Coflnet.Sky.Commands.MC
                         .Msg($"You are using your {userTier} on a the account with the name {McColorCodes.AQUA}{name}",
                             "/cofl licenses default " + SessionInfo.McName, "Click to change use it on this account"));
                 }
-                if (DateTime.UtcNow < new DateTime(2025, 12, 28))
-                {
-                    _ = socket.TryAsyncTimes(async () =>
-                    {
-                        await Task.Delay(TimeSpan.FromMinutes(2));
-                        socket.SendSound("note.pling", 1);
-                        await Task.Delay(TimeSpan.FromMilliseconds(500));
-                        socket.SendSound("note.pling", 1);
-                        await Task.Delay(TimeSpan.FromMilliseconds(500));
-                        socket.SendSound("note.pling", 1);
-                        await Task.Delay(TimeSpan.FromMilliseconds(500));
-                        socket.Dialog(db => db.Msg(
-                            $"{McColorCodes.GOLD}Holiday Special!{McColorCodes.RESET} Get {McColorCodes.AQUA}25% OFF{McColorCodes.RESET} all subscriptions\n" +
-                            $"{McColorCodes.YELLOW}Click here to upgrade and support the mod development!",
-                            "https://sky.coflnet.com/premium?code=CHRISTMAS25",
-                            "Open the purchase website"));
-                    }, "holiday special prompt", 1);
-                }
             }
             if (socket.IsClosed)
                 return;
@@ -1661,7 +1739,7 @@ namespace Coflnet.Sky.Commands.MC
             while (socket.TopBlocked.Count > max)
                 socket.TopBlocked.TryDequeue(out _);
             spamController.Reset();
-            if (socket.ConSpan.Duration > TimeSpan.FromHours(0.1))
+            if (DateTime.UtcNow - socket.ConSpan.StartTimeUtc > TimeSpan.FromHours(1)) // Duration stays 0 until the span ends
             {
                 socket.StartNewConnectionSpan();
             }
@@ -2030,9 +2108,9 @@ namespace Coflnet.Sky.Commands.MC
             {
                 var auction = item.Auction;
                 if (Random.Shared.NextDouble() < 0.3)
-                    auction.Context["cname"] = auction.ItemName + McColorCodes.DARK_GRAY + "!";
+                    AddNameSuffix(auction, "!");
                 else if (Random.Shared.NextDouble() < 0.3)
-                    auction.Context["cname"] = auction.ItemName + McColorCodes.DARK_GRAY + "-us";
+                    AddNameSuffix(auction, "-us");
                 var loss = auction.StartingBid - item.Value.Median;
                 using var sendSpan = socket.CreateActivity("shitItem", ConSpan)
                         ?.AddTag("auctionId", auction.Uuid)?.AddTag("ip", socket.ClientIp)
@@ -2054,6 +2132,10 @@ namespace Coflnet.Sky.Commands.MC
             }
 
         }
+
+        /// <summary>Auctions loaded from the database have no context</summary>
+        internal static void AddNameSuffix(SaveAuction auction, string suffix)
+            => (auction.Context ??= new())["cname"] = auction.ItemName + McColorCodes.DARK_GRAY + suffix;
 
         private async Task SendAfkWarningMessages(DelayHandler.Summary sumary)
         {

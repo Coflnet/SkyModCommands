@@ -17,13 +17,12 @@ namespace Coflnet.Sky.Commands.MC
 
         private DateTime LastVerificationRequest = default;
 
-        public Activity ConSpan { get; }
+        public Activity ConSpan => socket.ConSpan;
 
         public VerificationHandler(MinecraftSocket socket)
         {
             this.socket = socket;
             SessionInfo = socket.SessionInfo;
-            ConSpan = socket.ConSpan;
         }
 
 

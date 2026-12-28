@@ -24,6 +24,53 @@ public class ModSessionLifesycleTests
 
     private TestSocket socket;
 
+    [Test]
+    public void ConnectionTraceIsSplitAndLinkedEveryHour()
+    {
+        var spans = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "hourly",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = spans.Add
+        };
+        ActivitySource.AddActivityListener(listener);
+        DiHandler.OverrideService<ActivitySource, ActivitySource>(new ActivitySource("hourly"));
+        var socket = new MinecraftSocket();
+        var session = new ModSessionLifesycle(socket);
+        socket.StartNewConnectionSpan();
+        var first = socket.ConSpan;
+
+        first.SetStartTime(DateTime.UtcNow.AddMinutes(-59));
+        session.HouseKeeping();
+        Assert.That(socket.ConSpan, Is.SameAs(first));
+
+        first.SetStartTime(DateTime.UtcNow.AddMinutes(-61));
+        using (socket.CreateActivity("timer", first))
+            session.HouseKeeping();
+
+        Assert.That(socket.ConSpan.TraceId, Is.Not.EqualTo(first.TraceId));
+        var links = spans.Where(s => s.OperationName == "previous").ToList();
+        Assert.That(links.Single(s => s.TraceId == first.TraceId).GetTagItem("next"), Is.EqualTo(socket.ConSpan.TraceId));
+        Assert.That(links.Single(s => s.TraceId == socket.ConSpan.TraceId).GetTagItem("previous"), Is.EqualTo(first.TraceId));
+    }
+
+    [Test]
+    public void EventHoverUsesHoverFromMessageData()
+    {
+        var withHover = JsonConvert.DeserializeObject<Coflnet.Sky.EventBroker.Client.Model.MessageContainer>(
+            """{"Message":"Item: §6Hyperion x1 showed up in trade window","Link":"https://sky.coflnet.com/item/HYPERION","Data":{"hover":"§6Hyperion\n§7Damage: §c+260"}}""");
+        var withOtherData = JsonConvert.DeserializeObject<Coflnet.Sky.EventBroker.Client.Model.MessageContainer>(
+            """{"Message":"m","Link":"https://sky.coflnet.com","Data":{"Kind":2}}""");
+        var withEmptyHover = JsonConvert.DeserializeObject<Coflnet.Sky.EventBroker.Client.Model.MessageContainer>(
+            """{"Message":"m","Link":"https://sky.coflnet.com","Data":{"hover":" "}}""");
+
+        ModSessionLifesycle.EventHover(withHover.Data, withHover.Link).Should().Be("§6Hyperion\n§7Damage: §c+260");
+        ModSessionLifesycle.EventHover(withOtherData.Data, withOtherData.Link).Should().Be("Will click on\nhttps://sky.coflnet.com");
+        ModSessionLifesycle.EventHover(withEmptyHover.Data, withEmptyHover.Link).Should().Be("Will click on\nhttps://sky.coflnet.com");
+        ModSessionLifesycle.EventHover(null, null).Should().Be("Has no clickable link");
+    }
+
     [TestCase(null, true)]
     [TestCase("", true)]
     [TestCase("proxy", false)]
@@ -85,6 +132,31 @@ public class ModSessionLifesycleTests
             isDevMode: false);
 
         Assert.That(action, Is.EqualTo(ModSessionLifesycle.RegionRoutingAction.ShowUnsupportedUsReconnect));
+    }
+
+    // routing also runs on silent reconnects, so it must do nothing when already on the right server
+    [TestCase("us", "us-proxy", true, "None")]
+    [TestCase("eu", "", true, "None")]
+    [TestCase("eu", "", false, "None")]
+    [TestCase("us", "", false, "None")]
+    [TestCase("us", "", true, "RedirectToUs")]
+    [TestCase("eu", "us-proxy", true, "RedirectToEu")]
+    public void DetermineRegionRoutingAction_OnlyRedirectsFromTheWrongServer(
+        string storedRegion,
+        string connectionType,
+        bool hasPremiumPlus,
+        string expected)
+    {
+        var info = new AccountInfo() { Region = storedRegion };
+
+        var action = ModSessionLifesycle.DetermineRegionRoutingAction(
+            info,
+            connectionType,
+            hasPremiumPlus,
+            supportsRegionReconnect: true,
+            isDevMode: false);
+
+        Assert.That(action.ToString(), Is.EqualTo(expected));
     }
 
     [TestCase("sky-mod.coflnet.com", "sky-commands.coflnet.com")]

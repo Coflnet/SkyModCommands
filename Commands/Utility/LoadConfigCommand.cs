@@ -12,12 +12,14 @@ public class LoadConfigCommand : ArgumentsCommand
 {
     protected override string Usage => "<ownerId> <configName>";
 
-    protected override async Task Execute(IMinecraftSocket socket, Arguments args)
+    protected override Task Execute(IMinecraftSocket socket, Arguments args) => Load(socket, args["ownerId"], args["configName"]);
+
+    /// <param name="isUpdate">Keep what the user changed in the loaded config instead of resetting to the config</param>
+    /// <param name="skipSettings">Only update the black- and whitelist</param>
+    internal static async Task Load(IMinecraftSocket socket, string owner, string name, bool isUpdate = false, bool skipSettings = false)
     {
-        var owner = args["ownerId"];
         var ownerName = owner;
-        var name = args["configName"];
-        var ownedConfigs = await SelfUpdatingValue<OwnedConfigs>.Create(socket.UserId, "owned_configs", () => new());
+        using var ownedConfigs = await SelfUpdatingValue<OwnedConfigs>.Create(socket.UserId, "owned_configs", () => new());
         if (!int.TryParse(owner, out _))
             owner = await GetUserIdFromMcName(socket, owner);
         var inOwnerShip = GetOwnership(owner, name, ownedConfigs);
@@ -117,24 +119,71 @@ public class LoadConfigCommand : ArgumentsCommand
                     "Your supplied base Config version is temporarily unavailable. Contact support.");
         else if (loadedBase != null)
             await SellConfigCommand.EnsureArchived(settingsService, loadedBase);
+        var account = socket.sessionLifesycle.AccountSettings.Value;
+        if (isUpdate && settings.Version <= account.LoadedConfig.Version && (loadedBase?.Version ?? 0) <= account.BaseConfigVersion)
+        {
+            socket.SendMessage("Config is up to date.");
+            return;
+        }
         var combinedSettings = BuildManagedSettings(
             settings, loadedBase, socket.UserId);
-        FlipFilter.CopyRelevantToNew(
-            combinedSettings, socket.sessionLifesycle.FlipSettings);
+        var previousSettings = isUpdate ? await GetLoadedSettings(socket) : null;
+        if (isUpdate && previousSettings == null)
+        {
+            // the stored versions stay as they are, so the update is offered again on the next connect
+            socket.Dialog(db => db.MsgLine($"Can't tell your own changes apart from the config §6{settings.Name}§7, so it was not updated and your settings were kept.")
+                .CoflCommand<LoadConfigCommand>($"{McColorCodes.GOLD}[click to load the new version]", $"{owner} {name}",
+                    "Replaces your current settings with the config\nLater updates will keep your changes"));
+            return;
+        }
+        if (!isUpdate)
+            FlipFilter.CopyRelevantToNew(
+                combinedSettings, socket.sessionLifesycle.FlipSettings);
+        else
+        {
+            // changes the current instance, a new one would be treated as an import and unload the config
+            combinedSettings = SettingsDiffer.MergeKeepingUserChanges(
+                socket.sessionLifesycle.FlipSettings, previousSettings,
+                combinedSettings, skipSettings);
+            combinedSettings.LastChanged = "config from seller";
+        }
 
         inOwnerShip.ChangeNotes = settings.ChangeNotes;
         inOwnerShip.Version = settings.Version;
         if (baseOwnership != null)
+        {
             baseOwnership.Version = loadedBase.Version;
+            // backup, refund and the next update find the base by this name
+            if (!int.TryParse(configId.Split(':')[0], out _))
+                baseOwnership.OwnerName = configId.Split(':')[0];
+        }
         await ownedConfigs.Update();
         await socket.sessionLifesycle.SaveFlipSettings(combinedSettings);
         var baseVersion = loadedBase?.Version ?? 0;
         await UpdateConfig(socket, inOwnerShip, baseVersion);
-        socket.Dialog(db => db.MsgLine($"§6{settings.Name} §7v{settings.Version} §6loaded"));
+        socket.Dialog(db => db.MsgLine($"§6{settings.Name} §7v{settings.Version} §6loaded{(isUpdate ? ", your own changes were kept" : "")}"));
         await socket.sessionLifesycle.FilterState.SubToConfigChanges();
         if (hasBaseConfig)
             socket.Dialog(db => db.MsgLine($"also §6{loadedBase.Name} §7v{loadedBase.Version} §6loaded (BaseConfig)"));
 
+    }
+
+    /// <summary>What the loaded config version supplied, null when that version is not archived</summary>
+    private static async Task<FlipSettings> GetLoadedSettings(IMinecraftSocket socket)
+    {
+        var account = socket.sessionLifesycle.AccountSettings.Value;
+        try
+        {
+            var loaded = await ExpertConfigRefundService.GetLoadedManagedSettings(
+                socket.GetService<SettingsService>(), socket.UserId, account);
+            // without its base all base entries would look like they were added by the user
+            var baseMissing = account.BaseConfigVersion > 0 && loaded.BaseAccess == null;
+            return baseMissing ? null : loaded.Settings;
+        }
+        catch (System.InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     internal static FlipSettings BuildManagedSettings(
@@ -143,13 +192,14 @@ public class LoadConfigCommand : ArgumentsCommand
         string userId)
     {
         var managed = Clone(config.Settings);
-        FlipFilter.CopyRelevantToNew(managed, new FlipSettings());
         managed.BlockExport = config.OwnerId != userId;
         if (baseConfig != null)
         {
             CopyIfFlagged(baseConfig.Settings.BlackList, managed.BlackList);
             CopyIfFlagged(baseConfig.Settings.WhiteList, managed.WhiteList);
         }
+        // removes the KeepOnImport marker, also from entries of the base
+        FlipFilter.CopyRelevantToNew(managed, new FlipSettings());
         return managed;
 
         static void CopyIfFlagged(
@@ -170,6 +220,7 @@ public class LoadConfigCommand : ArgumentsCommand
             static string GetFilterKey(ListEntry e)
             {
                 string[] ignore = [
+                    StringName<KeepOnImportDetailedFlipFilter>(),
                     StringName<MinProfitDetailedFlipFilter>(),
                     StringName<ProfitPercentageDetailedFlipFilter>(),
                     StringName<EstProfitPerHourDetailedFlipFilter>(),
