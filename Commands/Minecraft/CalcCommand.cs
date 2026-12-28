@@ -8,7 +8,7 @@ namespace Coflnet.Sky.Commands.MC;
 
 [CommandDescription("Calculate with +, -, *, /, parentheses and k/m/b amounts",
     "Tax estimates: ahtax(amount), listingtax(amount), salestax(amount), bazaartax(amount)",
-    "Auction estimates follow /cofl ahtax; Bazaar assumes 1.125%",
+    "Auction estimates follow /cofl ahtax; Bazaar assumes 1.25%",
     "Example: /cofl calc 10m - ahtax(10m)")]
 public class CalcCommand : McCommand
 {
@@ -128,19 +128,18 @@ public class CalcCommand : McCommand
             if (!Take('(')) throw new FormatException("Tax functions require an amount in parentheses.");
             var amount = Parenthesized();
             if (amount < 0 || amount > long.MaxValue) throw new FormatException("Tax amounts must be between zero and Int64.MaxValue.");
-            // Split the shared auction estimate into its listing tier and remaining claiming fee.
             var tierAmount = (long)amount;
-            var listingRate = (decimal)AhTaxCommand.GetListingRate(tierAmount);
+            var listingRate = (decimal)FlipInstance.GetListingFeeRate(tierAmount);
             var totalRate = (decimal)FlipInstance.GetFeeRateForStartingBid(tierAmount, now);
             var rate = name switch
             {
                 "ahtax" => totalRate,
                 "listingtax" => listingRate,
                 "salestax" => totalRate - listingRate,
-                "bazaartax" => 1.125m,
+                "bazaartax" => (decimal)CraftsCommand.AssumedBazaarSellTax * 100,
                 _ => throw new FormatException("Unknown tax function.")
             };
-            return amount * rate / 100;
+            return Math.Round(amount * rate / 100, 1);
         }
     }
 }

@@ -21,7 +21,7 @@ public class CraftsCommand : ReadOnlyListCommand<ProfitableCraft>
     private const string Bazaar = "bazaar";
     private const string AuctionTitle = "Auction House crafts by estimated profit × market volume";
     private const string BazaarTitle = "Bazaar crafts by estimated profit";
-    private const double AssumedBazaarSellTax = 0.0125;
+    internal const double AssumedBazaarSellTax = 0.0125;
 
     protected override string Title => "Profitable crafts";
 

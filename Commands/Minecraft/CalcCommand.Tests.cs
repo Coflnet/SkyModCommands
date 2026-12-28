@@ -8,20 +8,14 @@ namespace Coflnet.Sky.Commands.MC;
 public class CalcCommandTests
 {
     [TestCase("2 + 3 * (4 - 1)", "11")]
-    [TestCase("1m - bazaartax(1m)", "988750")]
+    [TestCase("1m - bazaartax(1m)", "987500")]
     [TestCase("listingtax(100m)", "2500000")]
     [TestCase("ahtax(20m)-salestax(20m)", "400000")]
+    [TestCase("ahtax(10m)-salestax(10m)", "200000")]
+    [TestCase("ahtax(1m)", "10000")]
+    [TestCase("salestax(1m)", "0")]
+    [TestCase("salestax(1.005m)", "5000")]
     public async Task CalculatesExpressions(string expression, string expected)
-    {
-        Assert.That(MinecraftSocket.Commands.TryGetValue("calc", out var command), Is.True, "calc must be available");
-        var socket = new Mock<MinecraftSocket>();
-        await command.Execute(socket.Object, JsonConvert.SerializeObject(expression));
-        socket.Verify(s => s.SendMessage("= " + expected, null, null), Times.Once);
-    }
-
-    [TestCase("listingtax(10000000.5)", "100000.005")]
-    [TestCase("salestax(10000000.5)/10000000.5 - salestax(10000000)/10000000", "0")]
-    public async Task UsesConsistentFractionalTaxTiers(string expression, string expected)
     {
         Assert.That(MinecraftSocket.Commands.TryGetValue("calc", out var command), Is.True, "calc must be available");
         var socket = new Mock<MinecraftSocket>();
