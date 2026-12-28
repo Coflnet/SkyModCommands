@@ -26,7 +26,7 @@ public class CalcCommand : McCommand
             if (expression.Length > 256)
                 throw new FormatException("Use at most 256 characters.");
             var result = new Parser(expression).Evaluate();
-            socket.SendMessage("= " + result.ToString("G29", CultureInfo.InvariantCulture));
+            socket.SendMessage("= " + Math.Round(result, 4).ToString("G29", CultureInfo.InvariantCulture));
         }
         catch (Exception ex) when (ex is FormatException || ex is OverflowException || ex is DivideByZeroException || ex is JsonException)
         {
@@ -139,7 +139,7 @@ public class CalcCommand : McCommand
                 "bazaartax" => (decimal)CraftsCommand.AssumedBazaarSellTax * 100,
                 _ => throw new FormatException("Unknown tax function.")
             };
-            return Math.Round(amount * rate / 100, 1);
+            return amount * rate / 100;
         }
     }
 }

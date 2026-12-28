@@ -14,7 +14,8 @@ public class CalcCommandTests
     [TestCase("ahtax(10m)-salestax(10m)", "200000")]
     [TestCase("ahtax(1m)", "10000")]
     [TestCase("salestax(1m)", "0")]
-    [TestCase("salestax(1.005m)", "5000")]
+    [TestCase("64000 * bazaartax(3)", "2400")]
+    [TestCase("1 / 3", "0.3333")]
     public async Task CalculatesExpressions(string expression, string expected)
     {
         Assert.That(MinecraftSocket.Commands.TryGetValue("calc", out var command), Is.True, "calc must be available");
