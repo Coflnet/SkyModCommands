@@ -21,12 +21,14 @@ public class MayorFlipsCommand : ReadOnlyListCommand<Element>
 {
     protected override void Format(MinecraftSocket socket, DialogBuilder db, Element elem)
     {
+        // without a known next mayor the service returns the change for when the current one leaves
+        var period = elem.NextMayor == elem.CurrentMayor ? $"after {elem.NextMayor} leaves" : $"with {elem.NextMayor}";
         var hover = $"§6{elem.ItemName}§r\n" +
             $"§7Median Buy Price: §a{socket.FormatPrice(elem.MedianPrice)}\n" +
             $"§7Expecting price of §a{socket.FormatPrice(elem.ExpectedPrice)}\n" +
-            (elem.NextMayor == elem.CurrentMayor ? $"based on prices after {elem.NextMayor}" : $"based on prices during {elem.NextMayor}") +
-            $"\n{McColorCodes.YELLOW}Click to open on website";
-        db.MsgLine($"§6{elem.ItemName}§r: §a{elem.AverageMayorMedianDiff:+0.##%;-0.##%;0%}", $"https://sky.coflnet.com/item/{elem.ItemTag}", hover);
+            $"based on prices {period}\n" +
+            $"{McColorCodes.YELLOW}Click to open on website";
+        db.MsgLine($"§6{elem.ItemName}§r: §a{elem.AverageMayorMedianDiff:+0.##%;-0.##%;0%} {McColorCodes.GRAY}{period}", $"https://sky.coflnet.com/item/{elem.ItemTag}", hover);
     }
 
     protected override async Task<IEnumerable<Element>> GetElements(MinecraftSocket socket, string val)
