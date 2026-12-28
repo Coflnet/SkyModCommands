@@ -30,14 +30,25 @@ public class ForgeCommand : ReadOnlyListCommand<ForgeFlip>
 
             hover += "\n";
         }
+        var materialCost = MaterialCost(elem);
         var purchaseText = $"{McColorCodes.DARK_GRAY}???";
         if (elem.CraftData.CraftCost < 20_000_000_000)
-            purchaseText = $"{McColorCodes.RED}{socket.FormatPrice(elem.CraftData.CraftCost)}";
-        var estimatedProfit = elem.CraftData.SellPrice * 98 / 100 - elem.CraftData.CraftCost;
-        var profit = $"{McColorCodes.GRAY}({McColorCodes.AQUA}+{socket.FormatPrice(estimatedProfit)} {McColorCodes.GRAY})";
+            purchaseText = $"{McColorCodes.RED}{socket.FormatPrice(materialCost)}";
+        var estimatedProfit = elem.CraftData.SellPrice * 98 / 100 - materialCost;
+        var profitPrefix = estimatedProfit < 0 ? McColorCodes.RED : McColorCodes.AQUA + "+";
+        var profit = $"{McColorCodes.GRAY}({profitPrefix}{socket.FormatPrice(estimatedProfit)} {McColorCodes.GRAY})";
         db.MsgLine($"{elem.CraftData.ItemName} {purchaseText}{McColorCodes.GRAY}->{McColorCodes.GREEN}{socket.FormatPrice(elem.CraftData.SellPrice)} {profit}", null, hover)
             .MsgLine($"{McColorCodes.GRAY}Profit: {McColorCodes.GOLD}{socket.FormatPrice(elem.ProfitPerHour)} {McColorCodes.GRAY}per hour ({elem.CraftData.Volume} volume)")
             .MsgLine($"{McColorCodes.GRAY}Duration: {McColorCodes.AQUA}{socket.formatProvider.FormatTime(TimeSpan.FromSeconds(elem.Duration))}");
+    }
+
+    /// <summary>
+    /// The craft cost also contains a premium for the item's own forge slot, which nobody pays.
+    /// Ingredients that are forged themselves still contain theirs, the client doesn't provide it separately
+    /// </summary>
+    private static double MaterialCost(ForgeFlip elem)
+    {
+        return Math.Min(elem.CraftData.CraftCost, elem.CraftData.Ingredients.Sum(i => i.Cost));
     }
 
     protected override async Task<IEnumerable<ForgeFlip>> GetElements(MinecraftSocket socket, string val)
@@ -64,7 +75,7 @@ public class ForgeCommand : ReadOnlyListCommand<ForgeFlip>
 
     protected override IEnumerable<ForgeFlip> FilterElementsForProfile(MinecraftSocket socket, IEnumerable<ForgeFlip> elements)
     {
-        var filtered = elements.Where(f => f.CraftData.CraftCost < socket.SessionInfo.Purse).ToList();
+        var filtered = elements.Where(f => MaterialCost(f) <= socket.SessionInfo.Purse).ToList();
         if (filtered.Count != elements.Count())
             socket.Dialog(db => db.MsgLine($"Filtered {elements.Count() - filtered.Count} forges that cost more than your purse ({socket.FormatPrice(socket.SessionInfo.Purse)})"));
         return filtered;
