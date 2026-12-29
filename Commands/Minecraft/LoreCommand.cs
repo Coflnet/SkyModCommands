@@ -32,7 +32,7 @@ namespace Coflnet.Sky.Commands.MC
             {
                 // assume this is a full json settings object
                 var imported = Convert<DescriptionSetting>(arguments);
-                settings = await Save(socket, _ => imported);
+                settings = await Save(socket, s => KeepWithinLimit(socket, s, _ => imported));
                 if (settings == null)
                     return;
                 socket.Send(Response.Create("loreSettings", Newtonsoft.Json.JsonConvert.SerializeObject(settings)));
@@ -98,7 +98,8 @@ namespace Coflnet.Sky.Commands.MC
                 return;
             }
             Console.WriteLine("applying " + arguments);
-            var updated = await Save(socket, s => ApplyLineEdit(socket, s, args[0], line, field) ? s : null);
+            var updated = await Save(socket, s => KeepWithinLimit(socket, s,
+                current => ApplyLineEdit(socket, current, args[0], line, field) ? current : null));
             if (updated != null)
                 SendCurrentState(socket, updated);
         }
@@ -130,12 +131,46 @@ namespace Coflnet.Sky.Commands.MC
             return saved;
         }
 
+        /// <summary>
+        /// Limit of the description service for lines and for fields in total, layouts above it are not fully shown
+        /// </summary>
+        private const int MaxLoreFields = 64;
+
+        private static (int lines, int fields) Size(DescriptionSetting s) =>
+            (s.Fields?.Count ?? 0, s.Fields?.Sum(l => l?.Count ?? MaxLoreFields + 1) ?? 0);
+
+        /// <summary>
+        /// Applies a change unless it grows the layout past the limit, shrinking an already oversized one stays possible
+        /// </summary>
+        /// <returns>null when nothing should be saved</returns>
+        internal static DescriptionSetting KeepWithinLimit(MinecraftSocket socket, DescriptionSetting settings,
+            Func<DescriptionSetting, DescriptionSetting> change)
+        {
+            // measured before as the change may modify the passed object
+            var before = Size(settings);
+            var changed = change(settings);
+            if (changed == null)
+                return null;
+            var after = Size(changed);
+            if ((after.lines <= MaxLoreFields || after.lines <= before.lines) && (after.fields <= MaxLoreFields || after.fields <= before.fields))
+                return changed;
+            socket?.SendMessage(McColorCodes.RED + $"Lore not saved. Your layout uses {after.lines} of {MaxLoreFields} lines "
+                + $"and {after.fields} of {MaxLoreFields} total fields. Remove fields and try again.");
+            return null;
+        }
+
         /// <returns>false when the edit was rejected and the user has been told</returns>
         private static bool ApplyLineEdit(MinecraftSocket socket, DescriptionSetting settings, string action, int line, DescriptionField field)
         {
             switch (action)
             {
                 case "add":
+                    // checked before filling up to the line so a huge number doesn't allocate
+                    if (line >= MaxLoreFields)
+                    {
+                        socket.SendMessage(McColorCodes.RED + $"Lore can have up to {MaxLoreFields} lines");
+                        return false;
+                    }
                     while (line >= settings.Fields.Count)
                         settings.Fields.Add(new());
                     settings.Fields[line].Add(field);
@@ -222,6 +257,11 @@ namespace Coflnet.Sky.Commands.MC
                 d.CoflCommand<LoreCommand>(color + f.ToString(), $"add {lineNum} {f}", $"Add {McColorCodes.AQUA}{f}{McColorCodes.RESET} to the next line\n" + explanation).Msg(" ");
             }).LineBreak());
             socket.SendMessage(d.Build());
+
+            var (lines, fields) = Size(settings);
+            if (lines > MaxLoreFields || fields > MaxLoreFields)
+                socket.SendMessage(McColorCodes.RED + $"Only the first {MaxLoreFields} lines and {MaxLoreFields} fields are shown, "
+                    + $"your layout has {lines} lines and {fields} fields. Remove some to see the rest.");
         }
 
         public static string GetDescriptionFromEnumValue(Enum value)
