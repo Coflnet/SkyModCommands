@@ -9,6 +9,7 @@ using AwesomeAssertions;
 using Coflnet.Sky.Commands.MC;
 using AccountTier = Coflnet.Sky.Commands.Shared.AccountTier;
 using AccountInfo = Coflnet.Sky.Commands.Shared.AccountInfo;
+using IStateUpdateService = Coflnet.Sky.Commands.Shared.IStateUpdateService;
 using TimeProvider = System.TimeProvider;
 using Coflnet.Sky.FlipTracker.Client.Model;
 using Coflnet.Sky.ModCommands.Controllers;
@@ -246,7 +247,7 @@ public class RealizedProfitSourcesTests
         factory.Setup(f => f.CreateClient(RealizedProfitSources.HttpClientName)).Returns(new HttpClient(handler));
         var config = new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?> { ["PLAYERSTATE_BASE_URL"] = "http://player-state:8000/" }).Build();
-        var sources = new RealizedProfitSources(null!, null!, factory.Object, config);
+        var sources = new RealizedProfitSources(null!, null!, factory.Object, config, Mock.Of<IStateUpdateService>());
 
         var total = await sources.GetTaskValue(["00000000000000000000000000000aa1", "00000000000000000000000000000bb2"], new DateTime(2026, 11, 1), new DateTime(2026, 11, 2), default);
 
@@ -396,6 +397,30 @@ public class RealizedProfitStoreTests
 public class RealizedProfitSourcesLimitTests
 {
     [Test]
+    public async Task AhProfitAwardsTheSellerWithoutChangingProfitIfTheUpdateFails()
+    {
+        var seller = Guid.NewGuid();
+        var linked = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        var sale = new PastFlip { Flipper = seller, PurchaseTime = now.AddDays(-8), SellTime = now,
+            PurchaseAuctionId = Guid.NewGuid(), SellAuctionId = Guid.NewGuid(), Flags = FlipFlags.None,
+            PurchaseCost = 100, SellPrice = 150, Profit = 45 };
+        var tracker = new Mock<Coflnet.Sky.FlipTracker.Client.Api.ITrackerApi>();
+        tracker.Setup(t => t.GetFlipsOfPlayerAsync(It.IsAny<Guid>(), now.AddDays(-1), now, false, 0, default))
+            .ReturnsAsync(new List<PastFlip> { sale });
+        var updates = new Mock<IStateUpdateService>();
+        updates.Setup(u => u.Produce(seller.ToString("N"), It.Is<Coflnet.Sky.Commands.Shared.UpdateMessage>(m => m.AchievementId == "DiamondHands")))
+            .Throws(new InvalidOperationException()).Verifiable();
+        var sources = new RealizedProfitSources(tracker.Object, null!, null!, new ConfigurationBuilder().Build(), updates.Object);
+
+        var profit = await sources.GetAhProfit([seller.ToString(), linked.ToString()], now.AddDays(-1), now, default);
+
+        profit.Should().Be(45);
+        updates.Verify();
+        updates.VerifyNoOtherCalls();
+    }
+
+    [Test]
     public async Task AhProfit_CapsAccountsSkipsMalformedAndLimitsConcurrency()
     {
         var inFlight = 0;
@@ -414,7 +439,7 @@ public class RealizedProfitSourcesLimitTests
                 Interlocked.Decrement(ref inFlight);
                 return new List<PastFlip>();
             });
-        var sources = new RealizedProfitSources(tracker.Object, null!, null!, new ConfigurationBuilder().Build());
+        var sources = new RealizedProfitSources(tracker.Object, null!, null!, new ConfigurationBuilder().Build(), Mock.Of<IStateUpdateService>());
         var ids = Enumerable.Range(0, 60).Select(i => Guid.NewGuid().ToString()).Append("not-a-guid").Prepend("also bad").ToList();
 
         var total = await sources.GetAhProfit(ids, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow, default);

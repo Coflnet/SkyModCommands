@@ -5,6 +5,7 @@ using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Commands.Shared.Goals;
 using Coflnet.Sky.ModCommands.Services;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Newtonsoft.Json;
 using NUnit.Framework;
 
@@ -43,9 +44,15 @@ public class GoalChatHandlerTests
 
     private sealed class TestSocket : MinecraftSocket
     {
+        public readonly Mock<IStateUpdateService> Updates = new();
+        private readonly EmblemService emblems = EmblemServiceTests.CreateService();
         public void SetLifecycle(ModSessionLifesycle lifecycle) => sessionLifesycle = lifecycle;
         public override T GetService<T>()
         {
+            if (typeof(T) == typeof(IStateUpdateService))
+                return (T)Updates.Object;
+            if (typeof(T) == typeof(EmblemService))
+                return (T)(object)emblems;
             if (typeof(T) == typeof(PreApiService))
                 return (T)(object)new PreApiService(null, new FlipperService(null, null), NullLogger<PreApiService>.Instance, null, null, null);
             return Moq.Mock.Of<T>();
@@ -83,6 +90,7 @@ public class GoalChatHandlerTests
     public async Task ReconnectSnapshotUsesAuthoritativeClosureToOrderClaimsBeforeSales(int? closedOffset, int expectedSellClaimed)
     {
         var socket = CreateSocket();
+        socket.SessionInfo.McUuid = Guid.NewGuid().ToString("N");
         var created = DateTime.UtcNow.AddMinutes(-1);
         var soldAt = created.AddSeconds(5);
         var goal = new Goal { RootItemTag = "COAL", Quantity = 64, CreatedAt = created,
@@ -101,6 +109,35 @@ public class GoalChatHandlerTests
         Assert.That(goal.BazaarFlip.BuyClaimed, Is.EqualTo(64));
         Assert.That(goal.BazaarFlip.SellClaimed, Is.EqualTo(expectedSellClaimed));
         Assert.That(goal.BazaarFlip.Orders[0].ClosedAt, Is.EqualTo(snapshot.Orders[0].ClosedAt));
+        await handler.HandleOrders(socket, snapshot);
+        socket.Updates.Verify(u => u.Produce(socket.SessionInfo.McUuid, It.Is<UpdateMessage>(m => m.AchievementId == "FullCircle")),
+            expectedSellClaimed == 64 ? Times.Once() : Times.Never());
+    }
+
+    [Test]
+    public async Task SavedFullCircleRetriesOnlyWithTheSamePlayersClaimEvidence()
+    {
+        var socket = CreateSocket();
+        socket.SessionInfo.McUuid = Guid.NewGuid().ToString("N");
+        var bought = DateTime.UtcNow.AddMinutes(-2);
+        var sold = bought.AddMinutes(1);
+        var goal = new Goal { RootItemTag = "COAL", Quantity = 64, BazaarFlip = new() { Orders = {
+            new() { CreatedAt = bought, Amount = 64, Claimed = 64 },
+            new() { CreatedAt = sold, Amount = 64, Claimed = 64, IsSell = true }
+        } } };
+        var handler = new Handler { Stored = new GoalList { Goals = { goal } } };
+        var snapshot = new Coflnet.Sky.ModCommands.Models.BazaarOrderSnapshot { UserId = socket.UserId, Revision = 2,
+            Orders = new() {
+                new() { ItemId = "COAL", Timestamp = bought, PlayerName = "OtherPlayer", Claimed = 64 },
+                new() { ItemId = "COAL", Timestamp = sold, PlayerName = "Ekwav", Claimed = 64, IsSell = true }
+            } };
+        await handler.HandleOrders(socket, snapshot);
+        socket.Updates.VerifyNoOtherCalls();
+        snapshot.Orders[0].PlayerName = "Ekwav";
+        snapshot.Revision++;
+        await handler.HandleOrders(socket, snapshot);
+        socket.Updates.Verify(u => u.Produce(socket.SessionInfo.McUuid, It.Is<UpdateMessage>(m => m.AchievementId == "FullCircle")), Times.Once);
+        Assert.That(handler.Saves, Is.Zero);
     }
 
     [Test]

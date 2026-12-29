@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Coflnet.Sky.Commands.MC;
+using Coflnet.Sky.PlayerState.Client.Model;
 
 namespace Coflnet.Sky.ModCommands.Models;
 
@@ -13,9 +14,7 @@ public class Emblem
     /// <summary>
     /// For achievement-backed emblems, the achievement this emblem represents. Its value MUST match the
     /// name of a member of the authoritative <c>Achievement</c> enum in SkyUserState (generated into this project as
-    /// <c>Coflnet.Sky.PlayerState.Client.Model.Achievement</c>). Once that client is regenerated with the
-    /// achievement enum, prefer <c>Achievement.X.ToString()</c> here so a removed/renamed achievement
-    /// breaks the build instead of silently drifting.
+    /// <c>Coflnet.Sky.PlayerState.Client.Model.Achievement</c>).
     /// </summary>
     public string Id { get; }
     /// <summary>
@@ -52,8 +51,7 @@ public class Emblem
 }
 
 /// <summary>
-/// The catalog of all emblems. The id constants of the achievement backed emblems mirror the authoritative
-/// <c>Achievement</c> enum names from SkyUserState - keep them in sync (see <see cref="Emblem.Id"/>).
+/// The catalog uses the generated SkyUserState <c>Achievement</c> names as ids.
 /// The account-age, purchase-based, tier slot, and moderator emblems are exceptions: they are not achievements at all.
 /// Whether a player has one is derived on read from the account creation date, purchase history, tier slot purchases, or
 /// moderator role in <see cref="Services.EmblemService.GetUnlockedForSocket"/>, so their ids don't appear in that enum.
@@ -69,12 +67,6 @@ public static class Emblems
     public const string AccountAgeCategory = "Account Age";
     public const string MysteryCategory = "Mysteries";
 
-    public const string FirstLowball = "FirstLowball";
-    public const string BazaarFlipProfit = "BazaarFlipProfit";
-    public const string BazaarFlipLoss = "BazaarFlipLoss";
-    public const string Whale = "Whale";
-    public const string NightOwl = "NightOwl";
-    public const string DiamondHands = "DiamondHands";
     // role emblem - derived from moderator status, not backed by an Achievement
     public const string Moderator = "Moderator";
     public static readonly string ModeratorSymbol = McColorCodes.GOLD + "ⓂⓄⒹ";
@@ -109,16 +101,40 @@ public static class Emblems
     /// </summary>
     public static readonly List<Emblem> All = new()
     {
-        // --- currently unlockable ---
-        new Emblem(FirstLowball, McColorCodes.GOLD + "⚖",
+        new Emblem(nameof(Achievement.FirstLowball), McColorCodes.GOLD + "⚖",
             "Lowballer", "Created your first lowball offer.", AchievementCategory),
-        new Emblem(BazaarFlipProfit, McColorCodes.GREEN + "⇗",
+        new Emblem(nameof(Achievement.BazaarFlipProfit), McColorCodes.GREEN + "⇗",
             "Bazaar Baron", "Closed your first profitable bazaar flip.", AchievementCategory),
-        new Emblem(BazaarFlipLoss, McColorCodes.RED + "⇘",
+        new Emblem(nameof(Achievement.BazaarFlipLoss), McColorCodes.RED + "⇘",
             "Battle Scar", "Closed a bazaar flip at a loss - it happens to the best of us.", AchievementCategory),
-        // --- suggested extras ---
-        new Emblem(Whale, McColorCodes.AQUA + "❖",
+        new Emblem(nameof(Achievement.Whale), McColorCodes.AQUA + "❖",
             "Whale", "Land a single bazaar flip worth 100M+ coins of profit.", AchievementCategory),
+        new Emblem(nameof(Achievement.FullCircle), McColorCodes.GREEN + "✔",
+            "Full Circle", "Finish a guided Bazaar flip by claiming the items and the coins.", AchievementCategory),
+        new Emblem(nameof(Achievement.Champion), McColorCodes.GOLD + "✮",
+            "Champion", "Finish in the top 10 on the weekly flip profit leaderboard.", AchievementCategory),
+        new Emblem(nameof(Achievement.Farmer), McColorCodes.GREEN + "✿",
+            "Farmer", "Collect over 20,000 of one item in a single tracking period.", AchievementCategory),
+        new Emblem(nameof(Achievement.Collector), McColorCodes.AQUA + "✥",
+            "Collector", "Collect 50 different item types in a single tracking period.", AchievementCategory),
+        new Emblem(nameof(Achievement.Explorer), McColorCodes.YELLOW + "✈",
+            "Explorer", "Contribute tracked sessions for 10 different money-making methods.", AchievementCategory),
+        new Emblem(nameof(Achievement.Researcher), McColorCodes.DARK_AQUA + "⚗",
+            "Researcher", "Contribute 10 hours of valid money-making sessions.", AchievementCategory),
+        new Emblem(nameof(Achievement.DungeonMaster), McColorCodes.RED + "⚔",
+            "Dungeon Master", "Complete Master Mode Floor VII of the Catacombs.", AchievementCategory),
+        new Emblem(nameof(Achievement.DeepPockets), McColorCodes.GREEN + "♔",
+            "Deep Pockets I", "Hold 1B coins in your purse.", "Deep Pockets"),
+        new Emblem(nameof(Achievement.DeepPocketsTenBillion), McColorCodes.AQUA + "♔",
+            "Deep Pockets II", "Hold 10B coins in your purse.", "Deep Pockets"),
+        new Emblem(nameof(Achievement.DeepPocketsFiftyBillion), McColorCodes.GOLD + "♔",
+            "Deep Pockets III", "Hold 50B coins in your purse.", "Deep Pockets"),
+        new Emblem(nameof(Achievement.LowballsTen), McColorCodes.GREEN + "⚖",
+            "Deal Maker I", "Complete 10 lowball purchases.", "Completed Lowballs"),
+        new Emblem(nameof(Achievement.LowballsFifty), McColorCodes.AQUA + "⚖",
+            "Deal Maker II", "Complete 50 lowball purchases.", "Completed Lowballs"),
+        new Emblem(nameof(Achievement.LowballsTwoHundred), McColorCodes.LIGHT_PURPLE + "⚖",
+            "Deal Maker III", "Complete 200 lowball purchases.", "Completed Lowballs"),
         // --- role based ---
         new Emblem(Moderator, ModeratorSymbol,
             "Moderator", "Available to verified Coflnet moderators.", ModeratorCategory),
@@ -167,11 +183,10 @@ public static class Emblems
             "Three Year Veteran", "Your Coflnet account is at least 3 years old.", AccountAgeCategory),
         new Emblem(FiveYearVeteran, McColorCodes.GOLD + "❂",
             "Five Year Veteran", "Your Coflnet account is at least 5 years old.", AccountAgeCategory),
-        // --- mysterious (no reveal of the unlock condition, not auto granted yet) ---
-        new Emblem(NightOwl, McColorCodes.DARK_PURPLE + "☾",
-            "Night Owl", "A mystery waiting in the small hours.", MysteryCategory, mysterious: true),
-        new Emblem(DiamondHands, McColorCodes.BLUE + "♦",
-            "Diamond Hands", "A mystery for those who never let go.", MysteryCategory, mysterious: true),
+        new Emblem(nameof(Achievement.NightOwl), McColorCodes.DARK_PURPLE + "☾",
+            "Night Owl", "Closed a Bazaar flip between midnight and 4 AM UTC.", MysteryCategory, mysterious: true),
+        new Emblem(nameof(Achievement.DiamondHands), McColorCodes.BLUE + "♦",
+            "Diamond Hands", "Resold an auction item at a profit after holding it for at least 7 days.", MysteryCategory, mysterious: true),
     };
 
     public static Emblem GetById(string id)

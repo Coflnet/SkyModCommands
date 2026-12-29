@@ -6,6 +6,8 @@ using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Commands.Shared.Goals;
 using Coflnet.Sky.Items.Client.Api;
 using Coflnet.Sky.ModCommands.Models;
+using Coflnet.Sky.ModCommands.Services;
+using Achievement = Coflnet.Sky.PlayerState.Client.Model.Achievement;
 
 namespace Coflnet.Sky.Commands.MC;
 
@@ -59,6 +61,7 @@ public class GoalChatHandler
             var list = await LoadGoals(socket, userId);
             if (list?.Goals == null) return;
             var changed = false;
+            var completed = false;
             var ownOrders = snapshot.Orders.Where(o => string.Equals(o.PlayerName, socket.SessionInfo.McName, StringComparison.OrdinalIgnoreCase)).ToList();
             var pendingBuys = ownOrders.Where(o => !o.IsSell && ((!o.IsExpired && (o.Claimed ?? 0) < o.Amount) || o.Filled > (o.Claimed ?? 0)))
                 .Select(o => o.ItemId).ToHashSet();
@@ -73,14 +76,26 @@ public class GoalChatHandler
             }
             foreach (var goal in list.Goals.Where(g => g.BazaarFlip == null))
                 changed |= ClearCancelledOrders(goal.Root);
-            foreach (var goal in list.Goals.Where(g => g.BazaarFlip != null && BazaarFlipProgress.Next(g) != BazaarFlipAction.Done))
+            foreach (var goal in list.Goals.Where(g => g.BazaarFlip != null && g.Quantity > 0))
             {
+                if (BazaarFlipProgress.Next(goal) == BazaarFlipAction.Done)
+                {
+                    // A previous save may have succeeded before the unlock was sent. Goals are shared
+                    // by linked accounts, so retry only when this player can prove both claims.
+                    completed |= goal.BazaarFlip.Orders.Where(o => o.Claimed > 0).All(claim =>
+                        ownOrders.Any(o => o.ItemId == goal.RootItemTag && o.IsSell == claim.IsSell
+                            && o.Timestamp == claim.CreatedAt && o.Claimed >= claim.Claimed));
+                    continue;
+                }
                 var orders = ownOrders.Where(o => o.ItemId == goal.RootItemTag)
                     .Select(o => new BazaarFlipOrder { CreatedAt = o.Timestamp, ClosedAt = o.ClosedAt, IsSell = o.IsSell, Amount = o.Amount,
                         Filled = o.IsEstimate == false ? o.Filled : 0, Claimed = o.Claimed ?? 0, Active = !o.IsExpired });
                 changed |= BazaarFlipProgress.Observe(goal, orders, snapshot.Revision);
+                completed |= BazaarFlipProgress.Next(goal) == BazaarFlipAction.Done;
             }
             if (changed) await SaveGoals(socket, userId, list);
+            if (completed && socket.UserId == userId)
+                await socket.GetService<EmblemService>().TriggerUnlock(socket, Achievement.FullCircle);
         }
         catch (Exception e) { Console.WriteLine("Bazaar goal snapshot failed " + e.Message); }
     }

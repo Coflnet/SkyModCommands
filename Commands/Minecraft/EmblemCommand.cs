@@ -36,7 +36,7 @@ namespace Coflnet.Sky.Commands.MC
                         .CoflCommand<EmblemCommand>($"{McColorCodes.GRAY}[See your emblems]", "", "Open the emblem menu"));
                     return;
                 }
-                var unlocked = await service.GetUnlockedForSocket(socket, forceRefresh: true);
+                var unlocked = await service.GetUnlockedForSocket(socket, equipping: id);
                 if (!unlocked.Contains(id))
                 {
                     socket.Dialog(db => db.MsgLine($"{McColorCodes.RED}You haven't unlocked {emblem.Name} yet."));
