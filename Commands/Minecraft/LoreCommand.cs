@@ -136,6 +136,9 @@ namespace Coflnet.Sky.Commands.MC
         /// </summary>
         private const int MaxLoreFields = 64;
 
+        private static (int lines, int fields) Size(DescriptionSetting s) =>
+            (s.Fields?.Count ?? 0, s.Fields?.Sum(l => l?.Count ?? MaxLoreFields + 1) ?? 0);
+
         /// <summary>
         /// Applies a change unless it grows the layout past the limit, shrinking an already oversized one stays possible
         /// </summary>
@@ -143,8 +146,6 @@ namespace Coflnet.Sky.Commands.MC
         internal static DescriptionSetting KeepWithinLimit(MinecraftSocket socket, DescriptionSetting settings,
             Func<DescriptionSetting, DescriptionSetting> change)
         {
-            static (int lines, int fields) Size(DescriptionSetting s) =>
-                (s.Fields?.Count ?? 0, s.Fields?.Sum(l => l?.Count ?? MaxLoreFields + 1) ?? 0);
             // measured before as the change may modify the passed object
             var before = Size(settings);
             var changed = change(settings);
@@ -153,7 +154,8 @@ namespace Coflnet.Sky.Commands.MC
             var after = Size(changed);
             if ((after.lines <= MaxLoreFields || after.lines <= before.lines) && (after.fields <= MaxLoreFields || after.fields <= before.fields))
                 return changed;
-            socket?.SendMessage(McColorCodes.RED + $"Lore can have up to {MaxLoreFields} lines and {MaxLoreFields} fields in total, remove some first");
+            socket?.SendMessage(McColorCodes.RED + $"Lore not saved. Your layout uses {after.lines} of {MaxLoreFields} lines "
+                + $"and {after.fields} of {MaxLoreFields} total fields. Remove fields and try again.");
             return null;
         }
 
@@ -255,6 +257,11 @@ namespace Coflnet.Sky.Commands.MC
                 d.CoflCommand<LoreCommand>(color + f.ToString(), $"add {lineNum} {f}", $"Add {McColorCodes.AQUA}{f}{McColorCodes.RESET} to the next line\n" + explanation).Msg(" ");
             }).LineBreak());
             socket.SendMessage(d.Build());
+
+            var (lines, fields) = Size(settings);
+            if (lines > MaxLoreFields || fields > MaxLoreFields)
+                socket.SendMessage(McColorCodes.RED + $"Only the first {MaxLoreFields} lines and {MaxLoreFields} fields are shown, "
+                    + $"your layout has {lines} lines and {fields} fields. Remove some to see the rest.");
         }
 
         public static string GetDescriptionFromEnumValue(Enum value)
