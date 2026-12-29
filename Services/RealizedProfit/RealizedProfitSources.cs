@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.PlayerState.Client.Api;
 using Coflnet.Sky.FlipTracker.Client.Api;
 using Coflnet.Sky.FlipTracker.Client.Model;
@@ -24,14 +25,16 @@ public class RealizedProfitSources : IRealizedProfitSources
     public const int MaxAccountsPerUser = 20;
     public const int MaxConcurrentCalls = 4;
     private readonly ITrackerApi trackerApi;
+    private readonly IStateUpdateService updates;
     private readonly IBazaarProfitApi bazaarApi;
     private readonly IHttpClientFactory httpFactory;
     private readonly string playerStateBaseUrl;
     private readonly ILogger<RealizedProfitSources> logger;
 
     public RealizedProfitSources(ITrackerApi trackerApi, IBazaarProfitApi bazaarApi,
-        IHttpClientFactory httpFactory, IConfiguration config, ILogger<RealizedProfitSources> logger = null)
+        IHttpClientFactory httpFactory, IConfiguration config, IStateUpdateService updates, ILogger<RealizedProfitSources> logger = null)
     {
+        this.updates = updates;
         this.logger = logger;
         this.trackerApi = trackerApi;
         this.bazaarApi = bazaarApi;
@@ -41,8 +44,14 @@ public class RealizedProfitSources : IRealizedProfitSources
 
     public async Task<long> GetAhProfit(IReadOnlyList<string> uuids, DateTime from, DateTime to, CancellationToken token)
     {
-        var perAccount = await ForEachAccount(uuids,
-            (id, _) => trackerApi.GetFlipsOfPlayerAsync(id, from, to, false, 0, token));
+        var perAccount = await ForEachAccount(uuids, async (id, _) =>
+        {
+            var flips = await trackerApi.GetFlipsOfPlayerAsync(id, from, to, false, 0, token);
+            // Record the sale on disconnect even if the player never opens the emblem menu.
+            try { EmblemService.AwardDiamondHands(updates, id, flips); }
+            catch (Exception e) { logger?.LogWarning(e, "Could not award Diamond Hands for {player}", id); }
+            return flips;
+        });
         return SumAhProfit(perAccount.SelectMany(f => f));
     }
 

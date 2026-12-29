@@ -2,18 +2,23 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net.Http;
+using System.Threading;
 using System.Threading.Tasks;
+using Coflnet.Leaderboard.Client.Api;
 using Coflnet.Payments.Client.Api;
 using Coflnet.Payments.Client.Model;
 using Coflnet.Sky.Commands.MC;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Core;
+using Coflnet.Sky.FlipTracker.Client.Api;
 using Coflnet.Sky.ModCommands.Dialogs;
 using Coflnet.Sky.ModCommands.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Newtonsoft.Json;
+using Achievement = Coflnet.Sky.PlayerState.Client.Model.Achievement;
+using FlipFlags = Coflnet.Sky.FlipTracker.Client.Model.FlipFlags;
+using IPlayerStateApi = Coflnet.Sky.PlayerState.Client.Api.IPlayerStateApi;
+using PastFlip = Coflnet.Sky.FlipTracker.Client.Model.PastFlip;
 
 namespace Coflnet.Sky.ModCommands.Services;
 
@@ -29,8 +34,7 @@ namespace Coflnet.Sky.ModCommands.Services;
 /// </summary>
 public class EmblemService
 {
-    private readonly HttpClient http;
-    private readonly string baseUrl;
+    private readonly IPlayerStateApi playerState;
     private readonly string premiumSlug;
     private readonly string premiumPlusSlug;
     private readonly string preApiSlug;
@@ -41,10 +45,9 @@ public class EmblemService
     private static readonly TimeSpan cacheTtl = TimeSpan.FromMinutes(1);
     private const int purchaseTransactionLimit = 2000;
 
-    public EmblemService(HttpClient http, IConfiguration config, ILogger<EmblemService> logger)
+    public EmblemService(IPlayerStateApi playerState, IConfiguration config, ILogger<EmblemService> logger)
     {
-        this.http = http;
-        this.baseUrl = config["PLAYERSTATE_BASE_URL"];
+        this.playerState = playerState;
         this.premiumSlug = config["PRODUCTS:PREMIUM"] ?? "premium";
         this.premiumPlusSlug = config["PRODUCTS:PREMIUM_PLUS"] ?? "premium_plus";
         this.preApiSlug = config["PRODUCTS:PRE_API"] ?? "pre_api";
@@ -54,14 +57,16 @@ public class EmblemService
     /// <summary>
     /// Returns the set of achievement ids the player has unlocked. Cached for a short time per player.
     /// </summary>
-    public async Task<HashSet<string>> GetUnlocked(string playerId, bool forceRefresh = false)
+    private async Task<HashSet<string>> GetUnlocked(string playerId, bool forceRefresh = false, IMinecraftSocket socket = null)
     {
         if (!forceRefresh && cache.TryGetValue(playerId, out var cached) && cached.at + cacheTtl > DateTime.UtcNow)
             return cached.set;
         try
         {
-            var json = await http.GetStringAsync($"{baseUrl}/PlayerState/{Uri.EscapeDataString(playerId)}/achievements");
-            var set = JsonConvert.DeserializeObject<HashSet<string>>(json) ?? new HashSet<string>();
+            var achievements = await playerState.PlayerStatePlayerIdAchievementsGetAsync(playerId);
+            var set = achievements.Select(a => a.ToString()).ToHashSet();
+            if (socket != null && !set.Contains(nameof(Achievement.DiamondHands)) && Guid.TryParse(playerId, out var uuid) && uuid != Guid.Empty)
+                await CheckDiamondHands(socket, uuid, set);
             cache[playerId] = (set, DateTime.UtcNow);
             return set;
         }
@@ -75,13 +80,57 @@ public class EmblemService
         }
     }
 
+    private async Task CheckDiamondHands(IMinecraftSocket socket, Guid player, HashSet<string> unlocked)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var now = DateTime.UtcNow;
+            var flips = await socket.GetService<ITrackerApi>().GetFlipsOfPlayerAsync(player, now.AddDays(-30), now, false, 0, timeout.Token);
+            if (AwardDiamondHands(socket.GetService<IStateUpdateService>(), player, flips))
+                unlocked.Add(nameof(Achievement.DiamondHands));
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not check auction history for {player}", player);
+        }
+    }
+
+    internal static bool AwardDiamondHands(IStateUpdateService updates, Guid player, IEnumerable<PastFlip> flips)
+    {
+        if (player == Guid.Empty || !flips.Any(f => f?.Flipper == player && f.Flags == FlipFlags.None && f.Profit > 0
+            && f.PurchaseCost > 0 && f.SellPrice > 0 && f.PurchaseAuctionId != Guid.Empty && f.SellAuctionId != Guid.Empty
+            && f.PurchaseTime != default && f.SellTime - f.PurchaseTime >= TimeSpan.FromDays(7)))
+            return false;
+        Unlock(updates, player.ToString("N"), Achievement.DiamondHands);
+        return true;
+    }
+
+    internal static async Task AwardChampions(IScoresApi scores, IStateUpdateService updates, DateTime now, CancellationToken token)
+    {
+        var previousWeek = now.RoundDown(TimeSpan.FromDays(7)).AddDays(-7);
+        var leaders = await scores.GetLeaderboardAsync($"sky-flippers-{previousWeek:yyyy-MM-dd}", 0, 10, 0, token);
+        foreach (var leader in leaders.Take(10))
+            if (Guid.TryParse(leader.UserId, out var uuid) && uuid != Guid.Empty)
+                Unlock(updates, uuid.ToString("N"), Achievement.Champion);
+    }
+
+    private static void Unlock(IStateUpdateService updates, string playerId, Achievement achievement)
+        => updates.Produce(playerId, new UpdateMessage
+        {
+            Kind = UpdateMessage.UpdateKind.Achievement,
+            AchievementId = achievement.ToString(),
+            ReceivedAt = DateTime.UtcNow
+        });
+
     /// <summary>
     /// Requests an achievement unlock for the player behind the socket and, if we believe it is new,
     /// tells them about it and auto-equips the emblem when they don't have one shown yet.
     /// Safe to call on every action - once the achievement is known unlocked it is a cheap no-op.
     /// </summary>
-    public async Task TriggerUnlock(MinecraftSocket socket, string achievementId)
+    public async Task TriggerUnlock(IMinecraftSocket socket, Achievement achievement)
     {
+        var achievementId = achievement.ToString();
         try
         {
             var playerId = socket.SessionInfo.McUuid;
@@ -91,14 +140,8 @@ public class EmblemService
             if (known.Contains(achievementId))
                 return; // already unlocked, nothing to do
 
-            socket.GetService<IStateUpdateService>().Produce(playerId, new UpdateMessage
-            {
-                Kind = UpdateMessage.UpdateKind.Achievement,
-                AchievementId = achievementId,
-                ReceivedAt = DateTime.UtcNow
-            });
-            known.Add(achievementId);
-            cache[playerId] = (known, DateTime.UtcNow);
+            Unlock(socket.GetService<IStateUpdateService>(), playerId, achievement);
+            cache[playerId] = (new HashSet<string>(known) { achievementId }, DateTime.UtcNow);
 
             var emblem = Emblems.GetById(achievementId);
             if (emblem == null)
@@ -170,9 +213,10 @@ public class EmblemService
     /// service, plus the derived emblems the account currently qualifies for through account age, purchase
     /// history, tier slot purchases, or moderator status. This is the set the emblem command lists and validates equips against.
     /// </summary>
-    public async Task<HashSet<string>> GetUnlockedForSocket(MinecraftSocket socket, bool forceRefresh = false)
+    public async Task<HashSet<string>> GetUnlockedForSocket(MinecraftSocket socket, string equipping = null)
     {
-        var unlockedTask = GetUnlocked(socket.SessionInfo.McUuid, forceRefresh);
+        var checkSales = equipping is null or nameof(Achievement.DiamondHands);
+        var unlockedTask = GetUnlocked(socket.SessionInfo.McUuid, equipping != null, checkSales ? socket : null);
         // purchases belong to the payments user id the licenses command buys with (see MinecraftSocket.UserId),
         // the database user is only needed for the account age
         var userId = socket.sessionLifesycle?.UserId?.Value ?? socket.AccountInfo?.UserId;

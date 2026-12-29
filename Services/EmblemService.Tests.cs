@@ -1,20 +1,26 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Coflnet.Leaderboard.Client.Api;
+using Coflnet.Leaderboard.Client.Model;
 using Coflnet.Payments.Client.Api;
 using Coflnet.Payments.Client.Model;
 using Coflnet.Sky.Commands.MC;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Core;
+using Coflnet.Sky.FlipTracker.Client.Api;
+using FlipFlags = Coflnet.Sky.FlipTracker.Client.Model.FlipFlags;
+using PastFlip = Coflnet.Sky.FlipTracker.Client.Model.PastFlip;
 using Coflnet.Sky.ModCommands.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
+using Achievement = Coflnet.Sky.PlayerState.Client.Model.Achievement;
+using IPlayerStateApi = Coflnet.Sky.PlayerState.Client.Api.IPlayerStateApi;
 
 namespace Coflnet.Sky.ModCommands.Services;
 
@@ -315,15 +321,61 @@ public class EmblemServiceTests
         }
     }
 
-    private static EmblemService CreateService()
+    internal static EmblemService CreateService(params Achievement[] unlocked)
     {
-        var config = new ConfigurationBuilder()
-            .AddInMemoryCollection(new[]
-            {
-                new KeyValuePair<string, string>("PLAYERSTATE_BASE_URL", "http://player-state")
-            })
-            .Build();
-        return new EmblemService(new HttpClient(new EmptyAchievementsHandler()), config, NullLogger<EmblemService>.Instance);
+        var state = new Mock<IPlayerStateApi>();
+        state.Setup(p => p.PlayerStatePlayerIdAchievementsGetAsync(It.IsAny<string>(), 0, default)).ReturnsAsync(unlocked.ToList());
+        return new EmblemService(state.Object, new ConfigurationBuilder().Build(), NullLogger<EmblemService>.Instance);
+    }
+
+    [Test]
+    public void EveryAchievementHasADistinctEmblem()
+    {
+        Assert.That(Emblems.All.Select(e => e.Id), Is.Unique.And.SupersetOf(Enum.GetNames<Achievement>()));
+        Assert.That(Emblems.All.Select(e => e.Symbol), Is.Unique);
+    }
+
+    [Test]
+    public async Task ChampionAwardsOnlyTenFromThePreviousCompletedWeek()
+    {
+        var scores = new Mock<IScoresApi>();
+        var updates = new Mock<IStateUpdateService>();
+        var leaders = Enumerable.Range(1, 11).Select(_ => new BoardScore { UserId = Guid.NewGuid().ToString("N") }).ToList();
+        scores.Setup(s => s.GetLeaderboardAsync("sky-flippers-2026-12-21", 0, 10, 0, default)).ReturnsAsync(leaders);
+        await EmblemService.AwardChampions(scores.Object, updates.Object, new DateTime(2026, 12, 28, 0, 0, 0, DateTimeKind.Utc), default);
+        foreach (var leader in leaders.Take(10))
+            updates.Verify(u => u.Produce(leader.UserId, It.Is<UpdateMessage>(m => m.AchievementId == "Champion")), Times.Once);
+        updates.VerifyNoOtherCalls();
+    }
+
+    [TestCase(168, 1, FlipFlags.None, true)]
+    [TestCase(167, 1, FlipFlags.None, false)]
+    [TestCase(168, 0, FlipFlags.None, false)]
+    [TestCase(168, 1, FlipFlags.ViaTrade, false)]
+    public async Task DiamondHandsRequiresAProfitableAuctionHeldForAWeek(int hours, int profit, FlipFlags flags, bool expected)
+    {
+        var id = Guid.NewGuid();
+        var tracker = new Mock<ITrackerApi>();
+        var updates = new Mock<IStateUpdateService>();
+        var socket = new Mock<MinecraftSocket>();
+        socket.Object.SessionInfo.McUuid = id.ToString("N");
+        socket.Setup(s => s.GetService<ModeratorService>()).Returns(new ModeratorService());
+        socket.Setup(s => s.GetService<ITrackerApi>()).Returns(tracker.Object);
+        socket.Setup(s => s.GetService<IStateUpdateService>()).Returns(updates.Object);
+        var sold = DateTime.UtcNow.AddMinutes(-1);
+        tracker.Setup(t => t.GetFlipsOfPlayerAsync(id, It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), false, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PastFlip> { new() { Flipper = id, Flags = flags, Profit = profit,
+                PurchaseTime = sold.AddHours(-hours), SellTime = sold, PurchaseCost = 2, SellPrice = 4,
+                PurchaseAuctionId = Guid.NewGuid(), SellAuctionId = Guid.NewGuid() } });
+        var service = CreateService(Achievement.Farmer);
+        var unlocked = await service.GetUnlockedForSocket(socket.Object);
+        Assert.That(unlocked, Does.Contain("Farmer"));
+        Assert.That(unlocked.Contains("DiamondHands"), Is.EqualTo(expected));
+        await service.GetUnlockedForSocket(socket.Object);
+        await service.GetUnlockedForSocket(socket.Object, equipping: "Farmer");
+        tracker.Verify(t => t.GetFlipsOfPlayerAsync(id, It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), false, 0, It.IsAny<CancellationToken>()), Times.Once);
+        updates.Verify(u => u.Produce(id.ToString("N"), It.Is<UpdateMessage>(m => m.AchievementId == "DiamondHands")),
+            expected ? Times.Once() : Times.Never());
     }
 
     [Test]
@@ -351,27 +403,11 @@ public class EmblemServiceTests
         socket.Object.SessionInfo.McUuid = minecraftUuid;
         socket.Object.SessionInfo.VerifiedMc = verified;
         socket.Setup(s => s.GetService<ModeratorService>()).Returns(new ModeratorService());
-        var config = new ConfigurationBuilder()
-            .AddInMemoryCollection(new[] { new KeyValuePair<string, string>("PLAYERSTATE_BASE_URL", "http://player-state") })
-            .Build();
-        var service = new EmblemService(
-            new HttpClient(new EmptyAchievementsHandler()),
-            config,
-            NullLogger<EmblemService>.Instance);
+        var service = CreateService();
 
         var unlocked = await service.GetUnlockedForSocket(socket.Object);
 
         Assert.That(unlocked.Contains(Emblems.Moderator), Is.EqualTo(expected));
     }
 
-    private sealed class EmptyAchievementsHandler : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("[]")
-            });
-        }
-    }
 }

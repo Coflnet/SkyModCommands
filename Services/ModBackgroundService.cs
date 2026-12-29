@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Coflnet.Leaderboard.Client.Api;
 using Coflnet.Sky.Commands.MC;
 using Coflnet.Sky.Commands.Shared;
 using Coflnet.Sky.Core;
@@ -107,8 +108,24 @@ public class ModBackgroundService : BackgroundService
         client.Connect();
         await Task.Delay(3000);
         client.Close();
-        await Task.Delay(Timeout.Infinite, stoppingToken).ConfigureAwait(false);
-        logger.LogError("Fast track was stopped");
+        // Check the closed board on startup and each Monday UTC, including players who are offline.
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var now = DateTime.UtcNow;
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                await EmblemService.AwardChampions(scope.ServiceProvider.GetRequiredService<IScoresApi>(),
+                    scope.ServiceProvider.GetRequiredService<IStateUpdateService>(), now, stoppingToken);
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Failed to award weekly Champion emblems");
+                await Task.Delay(TimeSpan.FromHours(1), stoppingToken);
+                continue;
+            }
+            await Task.Delay(now.RoundDown(TimeSpan.FromDays(7)).AddDays(7) - now, stoppingToken);
+        }
     }
 
     private void StartDelayExemptRefresh(CancellationToken stoppingToken)
