@@ -205,6 +205,67 @@ public class OptimizeCommandTests
         socket.AllParts.Should().NotContain(p => (p.onClick ?? "").Contains("upgrade_"));
     }
 
+    [Test]
+    public async Task MinionUpgradesShowOnlySetupAdviceAndStepsWithoutEnablingTheAdvisor()
+    {
+        Premium();
+        socket.SessionInfo.McUuid = Guid.NewGuid().ToString("N");
+        var plan = MiningPlan();
+        var upgrade = plan.Investments.Single(i => i.Kind == "minion_setup");
+        upgrade.Type = "investment";
+        upgrade.Value = new() { CoinsPerHour = 900, RateBasis = "wall_hour", PaybackHours = 10, UpfrontCost = 9000 };
+        upgrade.Summary = "9k one-off";
+        upgrade.Steps = [new() { Text = "Add an enchanted lava bucket" }];
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(socket.SessionInfo.McUuid, 0, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+        var command = new MinionCommand();
+
+        await command.Execute(socket, "\"upgrades\"");
+
+        socket.AllText.Should().Contain("sell-offer estimates").And.Contain("Refuel minions").And.Contain("+900/h").And.Contain("payback 10h")
+            .And.NotContain("drill").And.NotContain("Mine Mithril");
+        var row = socket.AllParts.Single(p => p.text.Contains("Refuel minions"));
+        row.hover.Should().Contain("9k one-off");
+        row.onClick.Should().Be("/cofl minion upgrades minion_setup:fuel");
+        await command.Execute(socket, "\"upgrades minion_setup:fuel\"");
+        socket.AllText.Should().Contain("Add an enchanted lava bucket");
+        choiceStore.Saves.Should().Be(0);
+    }
+
+    [TestCase(false, "Verify your Minecraft account", "/cofl verify")]
+    [TestCase(true, "premium user", "/cofl purchase premium")]
+    public async Task MinionUpgradesRequireVerifiedPremiumBeforeReadingThePlan(bool verified, string message, string action)
+    {
+        socket.SessionInfo.VerifiedMc = verified;
+        if (verified)
+            tier.Setup(t => t.GetCurrentCached()).ReturnsAsync(AccountTier.STARTER_PREMIUM);
+
+        await new MinionCommand().Execute(socket, "\"upgrades\"");
+
+        socket.AllText.Should().ContainEquivalentOf(message);
+        socket.AllParts.Should().Contain(p => p.onClick == action);
+        api.VerifyNoOtherCalls();
+    }
+
+    [TestCase("pending", null, "Calculating", "/cofl minion upgrades")]
+    [TestCase("timeout", null, "Retry", "/cofl minion upgrades")]
+    [TestCase("ok", null, "No upgrades", "/cofl minion upgrades")]
+    [TestCase("ok", "minion_scan", "Open each minion", "/is")]
+    [TestCase("ok", "minion_collect", "Open each minion", "/is")]
+    public async Task MinionUpgradesOnlyUseMinionProviderStatus(string state, string scan, string expected, string action)
+    {
+        socket.SessionInfo.McUuid = Guid.NewGuid().ToString("N");
+        api.Setup(a => a.RecommendationPlayerPlayerIdGetAsync(socket.SessionInfo.McUuid, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RecommendationPlan
+            {
+                ProviderStatus = [new() { Kinds = ["active_task"], State = "pending" }, new() { Kinds = ["minion_setup"], State = state }],
+                Scans = scan == null ? [] : [new() { Kind = scan, OnClick = "/is" }]
+            });
+
+        await new MinionCommand().Execute(socket, "\"upgrades\"");
+
+        socket.AllParts.Should().Contain(p => p.text.Contains(expected) && p.onClick == action);
+    }
+
     [TestCase("steps upgrade_stat upgrade_stat:scan")]
     [TestCase("focus task_unlock task_unlock:Mine")]
     [TestCase("enable upgrade_modifier")]
