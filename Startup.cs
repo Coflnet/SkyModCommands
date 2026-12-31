@@ -99,6 +99,7 @@ public class Startup
         services.AddSingleton<ChatService>();
         services.AddSingleton<ITutorialService, TutorialService>();
         services.AddSingleton<IFlipApi, FlipApi>(s => new FlipApi(Configuration["API_BASE_URL"]));
+        services.AddSingleton<IMinionApiAsync>(s => new MinionApi(Configuration["API_BASE_URL"]));
         services.AddSingleton<PreApiService>();
         services.AddSingleton<CommandSyncService>();
         services.AddSingleton<IIsSold>(s => s.GetRequiredService<PreApiService>());
