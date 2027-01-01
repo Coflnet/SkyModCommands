@@ -41,6 +41,7 @@ public abstract class ReadOnlyListCommand<T> : McCommand
             elements = sorter(elements).ToList();
             arguments = RemoveSortArgument(arguments);
         }
+        arguments = RemoveNonPageArguments(arguments);
         elements = FilterElementsForProfile(socket, elements).ToList();
         var allElements = elements;
         if (!int.TryParse(arguments, out int page) && arguments.Length > 1)
@@ -92,6 +93,9 @@ public abstract class ReadOnlyListCommand<T> : McCommand
         arguments = arguments.Split(' ').Skip(1).Aggregate((a, b) => a + " " + b);
         return arguments;
     }
+
+    /// <summary>Removes arguments that are neither the page nor a search, e.g. a day count.</summary>
+    protected virtual string RemoveNonPageArguments(string arguments) => arguments;
 
     protected virtual void PrintSumary(MinecraftSocket socket, DialogBuilder db, IEnumerable<T> elements, IEnumerable<T> toDisplay)
     {

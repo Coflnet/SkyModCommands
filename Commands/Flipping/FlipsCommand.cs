@@ -78,13 +78,14 @@ public class FlipsCommand : ReadOnlyListCommand<Shared.FlipDetails>
             ? $"You need to be premium to see more than {FlipHistoryLimit.FreeDays} days of flips" : null;
     }
 
-    protected override string RemoveSortArgument(string arguments)
+    protected override string RemoveNonPageArguments(string arguments)
     {
-        var args = base.RemoveSortArgument(arguments);
-        if (args.Split(' ').Length == 1)
-            return "";
-        args = args.Split(' ').Skip(1).Aggregate((a, b) => a + " " + b);
-        return args;
+        // the first number is the day count, the page comes after it
+        var tokens = arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var dayIndex = tokens.FindIndex(t => int.TryParse(t, out _));
+        if (dayIndex >= 0)
+            tokens.RemoveAt(dayIndex);
+        return string.Join(" ", tokens);
     }
 
     protected override string GetTitle(string arguments)
