@@ -29,7 +29,7 @@ public class NetworthCommand : ArgumentsCommand
         var pricesApi = socket.GetService<IPricesApi>();
         var accountUuid = await socket.GetPlayerUuid(username, false);
         var profileData = await profileApi.GetProfiles(accountUuid);
-        var profileId = profileData.FirstOrDefault(p => p.Key.Equals(profile, System.StringComparison.InvariantCultureIgnoreCase)).Key ?? "used";
+        var profileId = profileData.FirstOrDefault(p => p.Key.Equals(profile, System.StringComparison.InvariantCultureIgnoreCase)).Value ?? "used";
         if (profileId == "used")
         {
             profileId = (await profileApi.GetActiveProfileId(accountUuid)).Trim('"');
@@ -122,7 +122,7 @@ public class NetworthCommand : ArgumentsCommand
                         var p = prices[globalIdx];
                         var auction = allAuctions[globalIdx];
                         var estimated = (decimal)(p?.Median != 0 ? p.Median : p?.Lbin?.Price ?? 0);
-                        var stackVal = estimated * auction.Count;
+                        var stackVal = estimated;
                         chestValue += stackVal;
                         perItemValues.Add((stackVal, slot));
                     }
